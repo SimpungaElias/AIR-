@@ -53,6 +53,11 @@ jobs:
       env:
         MACOSX_DEPLOYMENT_TARGET: "11.0"
       run: |
+        # Xcode 26 no longer ships AGL; strip it from the Qt mkspecs before qmake runs
+        QT_SPECS="$(qmake -query QT_HOST_DATA)/mkspecs"
+        grep -rl "framework AGL" "$QT_SPECS" | xargs sed -i '' -e 's/ *-framework AGL//g' || true
+        grep -rl "AGL.framework" "$QT_SPECS" | xargs sed -i '' -e 's#/System/Library/Frameworks/AGL.framework/Headers/##g' || true
+
         qmake
         make clean
         make -j4
