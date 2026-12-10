@@ -93,3 +93,6 @@ OBJECTS_DIR = build/obj
 MOC_DIR = build/moc
 RCC_DIR = build/rcc
 UI_DIR = build/ui
+
+# The macOS 26 SDK no longer ships AGL, but the Qt 6.5 mkspec still links it.
+macx: QMAKE_LIBS_OPENGL = -framework OpenGL
