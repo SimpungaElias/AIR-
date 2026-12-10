@@ -68,8 +68,10 @@ jobs:
       run: |
         # Xcode 26 no longer ships AGL; strip it from the Qt mkspecs before qmake runs
         QT_SPECS="$(qmake -query QT_HOST_DATA)/mkspecs"
-        grep -rl "framework AGL" "$QT_SPECS" | xargs sed -i '' -e 's/ *-framework AGL//g' || true
-        grep -rl "AGL.framework" "$QT_SPECS" | xargs sed -i '' -e 's#/System/Library/Frameworks/AGL.framework/Headers/##g' || true
+        QT_LIBS="$(qmake -query QT_INSTALL_LIBS)"
+        grep -rl --include="*.pri" --include="*.prl" --include="*.conf" "framework AGL" "$QT_SPECS" "$QT_LIBS" | xargs sed -i '' -e 's/ *-framework AGL//g' || true
+        grep -rl --include="*.pri" --include="*.prl" --include="*.conf" "AGL.framework" "$QT_SPECS" "$QT_LIBS" | xargs sed -i '' -e 's#[^ ]*/AGL.framework/Headers/*##g' || true
+        grep -rn --include="*.pri" --include="*.prl" --include="*.conf" "AGL" "$QT_SPECS" "$QT_LIBS" || echo "No AGL references left in Qt build files"
 
         qmake
         make -j4
