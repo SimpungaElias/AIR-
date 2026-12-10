@@ -1,6 +1,7 @@
 #include "LIIWidget.h"
 #include "MaterialCodeDialog.h"
-#include "PinDialog.h"
+#include "../dialogs/ReauthDialog.h"
+#include "../UiHelpers.h"
 #include "../../db/DatabaseManager.h"
 #include "../../utils/ReportGenerator.h"
 #include <QHeaderView>
@@ -42,31 +43,6 @@ static const QString BTN_NEUTRAL =
     "  padding: 8px 16px; border-radius: 4px; border: 1px solid #003366; font-size: 10pt; }"
     "QPushButton:hover { background-color: #003366; color: white; }";
 
-static const QList<QPair<QString,QString>> COUNTRY_LIST = {
-    {"AF","Afghanistan"},{"AL","Albania"},{"DZ","Algeria"},{"AR","Argentina"},
-    {"AM","Armenia"},{"AU","Australia"},{"AT","Austria"},{"AZ","Azerbaijan"},
-    {"BD","Bangladesh"},{"BY","Belarus"},{"BE","Belgium"},{"BR","Brazil"},
-    {"BG","Bulgaria"},{"CM","Cameroon"},{"CA","Canada"},{"CL","Chile"},
-    {"CN","China"},{"CO","Colombia"},{"HR","Croatia"},{"CU","Cuba"},
-    {"CZ","Czech Republic"},{"DK","Denmark"},{"EC","Ecuador"},{"EG","Egypt"},
-    {"ET","Ethiopia"},{"FI","Finland"},{"FR","France"},{"GE","Georgia"},
-    {"DE","Germany"},{"GH","Ghana"},{"GR","Greece"},{"HU","Hungary"},
-    {"IN","India"},{"ID","Indonesia"},{"IR","Iran"},{"IQ","Iraq"},
-    {"IE","Ireland"},{"IL","Israel"},{"IT","Italy"},{"JP","Japan"},
-    {"JO","Jordan"},{"KZ","Kazakhstan"},{"KE","Kenya"},{"KR","Republic of Korea"},
-    {"KW","Kuwait"},{"KG","Kyrgyzstan"},{"LA","Laos"},{"LB","Lebanon"},
-    {"LY","Libya"},{"LT","Lithuania"},{"MX","Mexico"},{"MA","Morocco"},
-    {"MM","Myanmar"},{"NL","Netherlands"},{"NZ","New Zealand"},{"NG","Nigeria"},
-    {"NO","Norway"},{"PK","Pakistan"},{"PE","Peru"},{"PH","Philippines"},
-    {"PL","Poland"},{"PT","Portugal"},{"QA","Qatar"},{"RO","Romania"},
-    {"RU","Russia"}, {"RW","Rwanda"},{"SA","Saudi Arabia"},{"SN","Senegal"},{"RS","Serbia"},
-    {"SK","Slovakia"},{"SI","Slovenia"},{"ZA","South Africa"},{"ES","Spain"},
-    {"LK","Sri Lanka"},{"SD","Sudan"},{"SE","Sweden"},{"CH","Switzerland"},
-    {"SY","Syria"},{"TW","Taiwan"},{"TJ","Tajikistan"},{"TH","Thailand"},
-    {"TN","Tunisia"},{"TR","Turkey"},{"TM","Turkmenistan"},{"UA","Ukraine"},
-    {"AE","United Arab Emirates"},{"GB","United Kingdom"},{"US","United States"},
-    {"UZ","Uzbekistan"},{"VE","Venezuela"},{"VN","Vietnam"},{"YE","Yemen"},{"ZW","Zimbabwe"},
-};
 
 LIIWidget::LIIWidget(QWidget *parent) : QWidget(parent), itemCounter(1) {
     setupUI(); loadData();
@@ -75,7 +51,7 @@ LIIWidget::LIIWidget(QWidget *parent) : QWidget(parent), itemCounter(1) {
 void LIIWidget::setupUI() {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(15,15,15,15); mainLayout->setSpacing(12);
-    QLabel *title = new QLabel("<h2>List of Inventory Items (LII) - Operations</h2>");
+    QLabel *title = new QLabel("<h2>2.4 &nbsp;Physical Inventory Listing — List of Inventory Items (LII)</h2>");
     title->setStyleSheet("color: #003366;"); mainLayout->addWidget(title);
     setupReportHeader(mainLayout); setupInputForm(mainLayout); setupTable(mainLayout);
 }
@@ -90,12 +66,7 @@ void LIIWidget::setupReportHeader(QVBoxLayout *layout) {
     // Row 0: Country (searchable) | Report Date
     grid->addWidget(new QLabel("Country:"), 0, 0);
     comboCountry = new QComboBox();
-    comboCountry->setEditable(true);
-    comboCountry->setInsertPolicy(QComboBox::NoInsert);
-    comboCountry->completer()->setCompletionMode(QCompleter::PopupCompletion);
-    comboCountry->completer()->setFilterMode(Qt::MatchContains);
-    for (auto &p : COUNTRY_LIST) comboCountry->addItem(p.first + " — " + p.second, p.first);
-    comboCountry->setCurrentIndex(comboCountry->findData("AT"));
+    Theme::populateCountryCombo(comboCountry);
     grid->addWidget(comboCountry, 0, 1);
 
     grid->addWidget(new QLabel("Report Date:"), 0, 2);
@@ -106,8 +77,8 @@ void LIIWidget::setupReportHeader(QVBoxLayout *layout) {
     // Row 1: Facility (editable+placeholder) | Report No (spinbox)
     grid->addWidget(new QLabel("Facility:"), 1, 0);
     txtFacility = new QLineEdit();
-    txtFacility->setPlaceholderText("e.g. Compton Research Reactor");
-    txtFacility->setText("Compton Research Reactor");
+    txtFacility->setPlaceholderText("Facility name");
+    txtFacility->setText(Theme::defaultFacility());
     grid->addWidget(txtFacility, 1, 1);
 
     grid->addWidget(new QLabel("Report No:"), 1, 2);
@@ -121,14 +92,12 @@ mbaLay->setSpacing(6);
 comboMBA = new QComboBox();
 comboMBA->setEditable(true);
 comboMBA->setInsertPolicy(QComboBox::NoInsert);
-comboMBA->addItems({"CRRF", "EULE", "EXT", "DKNZ"});
-QSettings liiS;
-for (const QString &m : liiS.value("LII/savedMBAs").toStringList())
-    if (comboMBA->findText(m) < 0) comboMBA->addItem(m);
+UiHelpers::fillMbaCombo(comboMBA, "LII/savedMBAs");
 QPushButton *btnSaveMBA = new QPushButton("Save MBA");
 btnSaveMBA->setStyleSheet(BTN_NEUTRAL);
 btnSaveMBA->setFixedHeight(30);
 btnSaveMBA->setCursor(Qt::PointingHandCursor);
+btnSaveMBA->setProperty(Theme::WRITE_PROPERTY, true);
 connect(btnSaveMBA, &QPushButton::clicked, [this](){
     QString t = comboMBA->currentText().trimmed(); if (t.isEmpty()) return;
     if (comboMBA->findText(t) < 0) {
@@ -148,13 +117,15 @@ grid->addLayout(mbaLay, 2, 1, 1, 3);
 void LIIWidget::setupInputForm(QVBoxLayout *layout) {
     QGroupBox *grp = new QGroupBox("Add Inventory Item");
     grp->setStyleSheet(GB_STYLE);
+    grp->setProperty(Theme::ENTRY_FORM_PROPERTY, true);
     QGridLayout *grid = new QGridLayout(grp);
     grid->setHorizontalSpacing(12); grid->setVerticalSpacing(10);
     grid->setContentsMargins(10,8,10,10);
 
     // Row 0: KMP | Position | Batch
     grid->addWidget(new QLabel("KMP:"), 0, 0);
-    comboKMP = new QComboBox; comboKMP->addItems({"FFS","RRC","SFS","LOF"});
+    comboKMP = new QComboBox; comboKMP->setEditable(true); comboKMP->setInsertPolicy(QComboBox::NoInsert);
+    comboKMP->addItems(DatabaseManager::instance().registeredKMPs());
     grid->addWidget(comboKMP, 0, 1);
     grid->addWidget(new QLabel("Position:"), 0, 2);
     txtPosition = new QLineEdit; txtPosition->setPlaceholderText("e.g. A01");
@@ -173,9 +144,16 @@ void LIIWidget::setupInputForm(QVBoxLayout *layout) {
     QPushButton *btnSelectCode = new QPushButton("Select...");
     btnSelectCode->setStyleSheet(BTN_NEUTRAL); btnSelectCode->setMinimumHeight(32);
     btnSelectCode->setCursor(Qt::PointingHandCursor);
+    btnSelectCode->setProperty(Theme::WRITE_PROPERTY, true);
     connect(btnSelectCode, &QPushButton::clicked, this, &LIIWidget::openMaterialCodeSelector);
     codeLayout->addWidget(txtMaterialCode); codeLayout->addWidget(btnSelectCode);
     grid->addLayout(codeLayout, 1, 1, 1, 3);
+
+    grid->addWidget(new QLabel("Element Code:"), 1, 4);
+    comboElement = new QComboBox;
+    comboElement->addItems({"E — Enriched uranium", "N — Natural uranium", "D — Depleted uranium", "T — Thorium"});
+    comboElement->setToolTip("Element of the item. Plutonium content is entered separately in Plutonium (g).");
+    grid->addWidget(comboElement, 1, 5);
 
     // Row 2: Element | Fissile | Plutonium
     grid->addWidget(new QLabel("Element (g):"), 2, 0);
@@ -195,8 +173,10 @@ void LIIWidget::setupInputForm(QVBoxLayout *layout) {
 
     QHBoxLayout *btnLayout = new QHBoxLayout; btnLayout->setSpacing(8);
     QPushButton *btnAdd = new QPushButton("Add Entry"); btnAdd->setStyleSheet(BTN_PRIMARY); btnAdd->setMinimumHeight(32);
+    btnAdd->setProperty(Theme::WRITE_PROPERTY, true);
     QPushButton *btnExport = new QPushButton("Export PDF"); btnExport->setStyleSheet(BTN_DARK); btnExport->setMinimumHeight(32);
     QPushButton *btnDel = new QPushButton("Delete Selected"); btnDel->setStyleSheet(BTN_DANGER); btnDel->setMinimumHeight(32);
+    btnDel->setProperty(Theme::WRITE_PROPERTY, true);
     connect(btnAdd, &QPushButton::clicked, this, &LIIWidget::addItem);
     connect(btnExport, &QPushButton::clicked, this, &LIIWidget::exportPDF);
     connect(btnDel, &QPushButton::clicked, this, &LIIWidget::deleteItem);
@@ -233,6 +213,7 @@ void LIIWidget::addItem() {
     data["position"]       = txtPosition->text();
     data["batch"]          = txtBatch->text();
     data["desc"]           = txtMaterialCode->text();
+    data["element"]        = comboElement->currentText().left(1);
     data["weight_elem"]    = spinElem->value();
     data["weight_fissile"] = spinFissile->value();
     data["weight_pu"]      = spinPu->value();
@@ -247,12 +228,9 @@ void LIIWidget::addItem() {
 void LIIWidget::deleteItem() {
     int row = table->currentRow();
     if (row < 0) { QMessageBox::warning(this,"Select Item","Please select a row to delete."); return; }
-    if (DatabaseManager::instance().currentDatabaseName().contains("AIR_Training")) {
-        PinDialog authDialog(this);
-        if (authDialog.exec() != QDialog::Accepted) { qDebug() << "Zero Trust: blocked."; return; }
-    }
     int id = table->item(row,0)->data(Qt::UserRole).toInt();
     if (QMessageBox::question(this,"Confirm","Delete this inventory item?",QMessageBox::Yes|QMessageBox::No)==QMessageBox::Yes) {
+        if (!ReauthDialog::confirm(this, "Delete inventory item " + table->item(row,3)->text())) return;
         if (DatabaseManager::instance().deleteLIIEntry(id)) loadData();
         else QMessageBox::critical(this,"Error","Failed to delete item from database.");
     }
@@ -270,10 +248,12 @@ void LIIWidget::loadData() {
         table->setItem(r,2,new QTableWidgetItem("1"));
         table->setItem(r,3,new QTableWidgetItem(q.value("batch").toString()));
         table->setItem(r,4,new QTableWidgetItem(q.value("desc").toString()));
-        table->setItem(r,5,new QTableWidgetItem(QString::number(q.value("weight_elem").toDouble(),'f',2)));
+        const bool thorium = q.value("element").toString() == "T";
+        const double wElem = q.value("weight_elem").toDouble();
+        table->setItem(r,5,new QTableWidgetItem(QString::number(thorium ? 0.0 : wElem,'f',2)));
         table->setItem(r,6,new QTableWidgetItem(QString::number(q.value("weight_fissile").toDouble(),'f',3)));
         table->setItem(r,7,new QTableWidgetItem(QString::number(q.value("weight_pu").toDouble(),'f',3)));
-        table->setItem(r,8,new QTableWidgetItem("0.0"));
+        table->setItem(r,8,new QTableWidgetItem(QString::number(thorium ? wElem : 0.0,'f',2)));
         table->setItem(r,9,new QTableWidgetItem(QString::number(q.value("burnup").toDouble())));
         table->setItem(r,10,new QTableWidgetItem("-"));
     }
@@ -281,10 +261,6 @@ void LIIWidget::loadData() {
 
 void LIIWidget::exportPDF() {
     if (table->rowCount() == 0) { QMessageBox::warning(this,"Export Error","The list is empty. Add items first."); return; }
-    if (DatabaseManager::instance().currentDatabaseName().contains("AIR_Training")) {
-        PinDialog authDialog(this);
-        if (authDialog.exec() != QDialog::Accepted) { qDebug() << "Zero Trust: blocked."; return; }
-    }
     QString fileName = QFileDialog::getSaveFileName(this,"Save LII Report","LII_Report.pdf","PDF Files (*.pdf)");
     if (fileName.isEmpty()) return;
     QString countryCode = comboCountry->currentData().toString();
@@ -300,19 +276,31 @@ void LIIWidget::exportPDF() {
         tempDb.setDatabaseName(":memory:"); if (!tempDb.open()) return;
         QSqlQuery q(tempDb);
         q.exec("CREATE TABLE temp_batches (kmp TEXT, position TEXT, batch TEXT, desc TEXT,"
-               "weight_elem REAL, weight_fissile REAL, weight_pu REAL, burnup REAL)");
+               "weight_elem REAL, weight_fissile REAL, weight_pu REAL, burnup REAL, weight_th REAL)");
         for (int i=0; i<table->rowCount(); i++) {
-            q.prepare("INSERT INTO temp_batches VALUES (?,?,?,?,?,?,?,?)");
+            q.prepare("INSERT INTO temp_batches VALUES (?,?,?,?,?,?,?,?,?)");
             q.addBindValue(table->item(i,0)->text()); q.addBindValue(table->item(i,1)->text());
             q.addBindValue(table->item(i,3)->text()); q.addBindValue(table->item(i,4)->text());
             q.addBindValue(table->item(i,5)->text().toDouble()); q.addBindValue(table->item(i,6)->text().toDouble());
             q.addBindValue(table->item(i,7)->text().toDouble()); q.addBindValue(table->item(i,9)->text().toDouble());
+            q.addBindValue(table->item(i,8)->text().toDouble());
             q.exec();
         }
         QSqlQuery rq(tempDb); rq.exec("SELECT * FROM temp_batches ORDER BY kmp ASC, batch ASC");
         if (ReportGenerator::generateLII_PDF(fileName, headerData, rq))
+        {
+            DatabaseManager::instance().logAudit("EXPORT", "LII", "List of Inventory Items PDF");
             QMessageBox::information(this,"Success","LII Report generated successfully.");
+        }
         else QMessageBox::critical(this,"Error","Failed to generate PDF.");
     }
     QSqlDatabase::removeDatabase("TempLIIExport");
+}
+
+void LIIWidget::refreshMBAList() {
+    UiHelpers::fillMbaCombo(comboMBA, "LII/savedMBAs");
+    const QString kmp = comboKMP->currentText();
+    comboKMP->clear();
+    comboKMP->addItems(DatabaseManager::instance().registeredKMPs());
+    comboKMP->setEditText(kmp);
 }

@@ -17,6 +17,7 @@ class GeneralLedgerWidget : public QWidget {
 public:
     explicit GeneralLedgerWidget(QWidget *parent = nullptr);
     void refreshData();
+    void refreshMBAList();
 
     // --- THIS IS THE FIX ---
 signals:

@@ -1,5 +1,6 @@
 #include "GeneralLedgerWidget.h"
-#include "PinDialog.h"
+#include "../dialogs/ReauthDialog.h"
+#include "../UiHelpers.h"
 #include "../../db/DatabaseManager.h"
 #include "../../utils/ReportGenerator.h"
 #include <QFileDialog>
@@ -90,7 +91,7 @@ void GeneralLedgerWidget::setupUI() {
     mainLayout->setContentsMargins(15, 15, 15, 15);
     mainLayout->setSpacing(12);
 
-    QLabel *title = new QLabel("<h2>General Ledger (GL)</h2>");
+    QLabel *title = new QLabel("<h2>2.9 &nbsp;General Ledger (GL)</h2>");
     title->setAlignment(Qt::AlignCenter);
     title->setStyleSheet("color: #003366; font-weight: bold;");
     mainLayout->addWidget(title);
@@ -112,8 +113,8 @@ void GeneralLedgerWidget::setupReportHeader(QVBoxLayout *layout) {
     // Row 0: Facility | MBA (editable+saveable)
     grid->addWidget(new QLabel("Facility:"), 0, 0);
     txtFacility = new QLineEdit();
-    txtFacility->setPlaceholderText("e.g. Compton Research Reactor");
-    txtFacility->setText("Compton Research Reactor"); // ← FIXED: restored default
+    txtFacility->setPlaceholderText("Facility name");
+    txtFacility->setText(Theme::defaultFacility());
     grid->addWidget(txtFacility, 0, 1);
 
     grid->addWidget(new QLabel("MBA:"), 0, 2);
@@ -122,10 +123,7 @@ void GeneralLedgerWidget::setupReportHeader(QVBoxLayout *layout) {
     comboMBA = new QComboBox;
     comboMBA->setEditable(true);
     comboMBA->setInsertPolicy(QComboBox::NoInsert);
-    comboMBA->addItems({"CRRF", "EULE", "EXT", "DKNZ"});
-    QSettings glSettings;
-    for (const QString &m : glSettings.value("GL/savedMBAs").toStringList())
-        if (comboMBA->findText(m) < 0) comboMBA->addItem(m);
+    UiHelpers::fillMbaCombo(comboMBA, "GL/savedMBAs");
     QPushButton *btnSaveMBA = new QPushButton("Save MBA");
     btnSaveMBA->setStyleSheet(
         "QPushButton { background-color:#ecf0f1; color:#003366; font-weight:bold;"
@@ -133,6 +131,7 @@ void GeneralLedgerWidget::setupReportHeader(QVBoxLayout *layout) {
         "QPushButton:hover { background-color:#003366; color:white; }");
     btnSaveMBA->setFixedHeight(30);
     btnSaveMBA->setCursor(Qt::PointingHandCursor);
+    btnSaveMBA->setProperty(Theme::WRITE_PROPERTY, true);
     connect(btnSaveMBA, &QPushButton::clicked, [this](){
         QString t = comboMBA->currentText().trimmed(); if (t.isEmpty()) return;
         if (comboMBA->findText(t) < 0) {
@@ -149,8 +148,7 @@ void GeneralLedgerWidget::setupReportHeader(QVBoxLayout *layout) {
     // Row 1: Material Description (spans full width) ← FIXED
     grid->addWidget(new QLabel("Material Description:"), 1, 0);
     txtMatDesc = new QLineEdit(); // ← FIXED: instantiated here
-    txtMatDesc->setPlaceholderText("Low Enriched Uranium (U3O8-Al)");
-    txtMatDesc->setText("Low Enriched Uranium (U3O8-Al)");
+    txtMatDesc->setPlaceholderText("e.g. Low enriched uranium (U3O8-Al)");
     grid->addWidget(txtMatDesc, 1, 1, 1, 3); // ← FIXED: correct row and span
 
     // Row 2: Element Code | Isotope Code | Unit
@@ -174,6 +172,7 @@ void GeneralLedgerWidget::setupReportHeader(QVBoxLayout *layout) {
 void GeneralLedgerWidget::setupInputForm(QVBoxLayout *layout) {
     QGroupBox *grp = new QGroupBox("Add Transaction");
     grp->setStyleSheet(GB_STYLE);
+    grp->setProperty(Theme::ENTRY_FORM_PROPERTY, true);
 
     QGridLayout *grid = new QGridLayout(grp);
     grid->setHorizontalSpacing(12);
@@ -263,6 +262,7 @@ void GeneralLedgerWidget::setupInputForm(QVBoxLayout *layout) {
 
     QPushButton *btnAdd = new QPushButton("Add Entry");
     btnAdd->setStyleSheet(BTN_PRIMARY); btnAdd->setMinimumHeight(32);
+    btnAdd->setProperty(Theme::WRITE_PROPERTY, true);
     connect(btnAdd, &QPushButton::clicked, this, &GeneralLedgerWidget::addEntry);
 
     QPushButton *btnExport = new QPushButton("Export PDF");
@@ -271,6 +271,7 @@ void GeneralLedgerWidget::setupInputForm(QVBoxLayout *layout) {
 
     QPushButton *btnDel = new QPushButton("Delete Selected");
     btnDel->setStyleSheet(BTN_DANGER); btnDel->setMinimumHeight(32);
+    btnDel->setProperty(Theme::WRITE_PROPERTY, true);
     connect(btnDel, &QPushButton::clicked, this, &GeneralLedgerWidget::deleteEntry);
 
     btnLayout->addWidget(btnAdd);
@@ -342,6 +343,10 @@ void GeneralLedgerWidget::setupComplexTable(QVBoxLayout *layout) {
 // ─────────────────────────────────────────────────────────────────────────
 
 void GeneralLedgerWidget::addEntry() {
+    if (comboType->currentText().isEmpty()) {
+        QMessageBox::warning(this, "Input Error", "Select the transaction type.");
+        return;
+    }
     QMap<QString, QVariant> data;
     data["date"]       = dateEdit->text();
     data["ref"]        = txtRef->text();
@@ -362,6 +367,8 @@ data["code"]        = comboCode->currentText().isEmpty()
         spinElem->setValue(0);
         spinIso->setValue(0);
         if (spinItems) spinItems->setValue(0);
+    } else {
+        QMessageBox::critical(this, "Error", "Failed to save the ledger entry.");
     }
 }
 
@@ -374,14 +381,6 @@ void GeneralLedgerWidget::deleteEntry() {
         return;
     }
 
-    if (DatabaseManager::instance().currentDatabaseName().contains("AIR_Training")) {
-        PinDialog authDialog(this);
-        if (authDialog.exec() != QDialog::Accepted) {
-            qDebug() << "Zero Trust Policy: Deletion blocked.";
-            return;
-        }
-    }
-
     QTableWidgetItem *item = table->item(row, 1);
     if (!item) return;
 
@@ -391,6 +390,7 @@ void GeneralLedgerWidget::deleteEntry() {
     if (QMessageBox::question(this, "Confirm Deletion",
             "Are you sure you want to delete this ledger entry?\nThis action cannot be undone.",
             QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
+        if (!ReauthDialog::confirm(this, "Delete General Ledger line " + table->item(row, 0)->text())) return;
         if (DatabaseManager::instance().deleteManualLedgerEntry(id)) {
             refreshData();
             emit dataChanged();
@@ -462,14 +462,6 @@ void GeneralLedgerWidget::refreshData() {
 }
 
 void GeneralLedgerWidget::exportPDF() {
-    if (DatabaseManager::instance().currentDatabaseName().contains("AIR_Training")) {
-        PinDialog authDialog(this);
-        if (authDialog.exec() != QDialog::Accepted) {
-            qDebug() << "Zero Trust Policy: Export blocked.";
-            return;
-        }
-    }
-
     QString fileName = QFileDialog::getSaveFileName(
         this, "Save General Ledger", "GL_Report.pdf", "PDF Files (*.pdf)");
     if (fileName.isEmpty()) return;
@@ -485,8 +477,13 @@ void GeneralLedgerWidget::exportPDF() {
     QSqlQuery data = DatabaseManager::instance().getManualLedgerEntries();
 
     if (ReportGenerator::generateGL_PDF(fileName, header, data)) {
+        DatabaseManager::instance().logAudit("EXPORT", "General Ledger", "General Ledger PDF");
         QMessageBox::information(this, "Success", "Report saved successfully.");
     } else {
         QMessageBox::critical(this, "Error", "Failed to save report.");
     }
+}
+
+void GeneralLedgerWidget::refreshMBAList() {
+    UiHelpers::fillMbaCombo(comboMBA, "GL/savedMBAs");
 }

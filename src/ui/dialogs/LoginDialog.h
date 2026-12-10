@@ -12,11 +12,9 @@ class LoginDialog : public QDialog {
 public:
     explicit LoginDialog(QWidget *parent = nullptr);
     
-    // Existing getter
-    QString getUserRole() const { return userRole; }
-    
-    // --- ADDED: The function main.cpp is looking for ---
-    QString getRole() const { return userRole; } 
+    QString getRole() const { return userRole; }
+    int getUserId() const { return userId; }
+    QString getUsername() const { return username; }
 
     QStringList getAssignedMBAs() const { return assignedMBAs; }
 
@@ -38,6 +36,8 @@ private:
     QString currentCaptcha;
     
     // Result Data
+    int userId = 0;
+    QString username;
     QString userRole;
     QStringList assignedMBAs;
 };

@@ -40,11 +40,11 @@ jobs:
         chmod +x linuxdeployqt.AppImage
         mkdir -p AppDir/usr/bin
         cp bin/AIR AppDir/usr/bin/
-        echo -e "[Desktop Entry]\nName=AIR Simulator\nExec=AIR\nIcon=air\nType=Application\nCategories=Education;" > AppDir/AIR.desktop
+        echo -e "[Desktop Entry]\nName=AIR\nExec=AIR\nIcon=air\nType=Application\nCategories=Utility;" > AppDir/AIR.desktop
         cp icons/air.png AppDir/
         export VERSION=${GITHUB_REF_NAME}
         ./linuxdeployqt.AppImage AppDir/usr/bin/AIR -unsupported-allow-new-glibc -appimage
-        mv AIR*.AppImage AIR-Simulator-Linux.AppImage
+        mv AIR*.AppImage AIR-Linux.AppImage
 
     # ── MACOS ──────────────────────────────────────────────────────────────
     - name: Build & Bundle on macOS
@@ -57,7 +57,7 @@ jobs:
         make -j4
         macdeployqt bin/AIR.app
         codesign --force --deep --sign - bin/AIR.app
-        hdiutil create -volname "AIR Simulator" -srcfolder bin/AIR.app -ov -format UDZO AIR-Simulator-Mac.dmg
+        hdiutil create -volname "AIR" -srcfolder bin/AIR.app -ov -format UDZO AIR-Mac.dmg
 
     # ── WINDOWS ────────────────────────────────────────────────────────────
     - name: Build & Bundle on Windows
@@ -69,7 +69,7 @@ jobs:
         qmake
         mingw32-make -j4
         windeployqt bin/AIR.exe
-        7z a AIR-Simulator-Windows.zip ./bin/*
+        7z a AIR-Windows.zip ./bin/*
 
     # ── UPLOAD ARTIFACTS ───────────────────────────────────────────────────
     - name: Store Release Assets
@@ -77,9 +77,9 @@ jobs:
       with:
         name: release-asset-${{ matrix.os }}
         path: |
-          AIR-Simulator-Linux.AppImage
-          AIR-Simulator-Mac.dmg
-          AIR-Simulator-Windows.zip
+          AIR-Linux.AppImage
+          AIR-Mac.dmg
+          AIR-Windows.zip
         if-no-files-found: ignore
 
   # ── PUBLISH ────────────────────────────────────────────────────────────────
@@ -101,12 +101,12 @@ jobs:
     - name: Create Release
       uses: softprops/action-gh-release@v2
       with:
-        name: "AIR Simulator ${{ github.ref_name }}"
+        name: "AIR ${{ github.ref_name }}"
         tag_name: ${{ github.ref_name }}
         files: |
-          release-assets/AIR-Simulator-Linux.AppImage
-          release-assets/AIR-Simulator-Mac.dmg
-          release-assets/AIR-Simulator-Windows.zip
+          release-assets/AIR-Linux.AppImage
+          release-assets/AIR-Mac.dmg
+          release-assets/AIR-Windows.zip
         generate_release_notes: true
         draft: false
         prerelease: false

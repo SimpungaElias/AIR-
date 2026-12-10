@@ -1,116 +1,115 @@
-AIR — Atom Inventory Record
+# AIR — Atom Inventory Record
 
-**AIR** is a secure, cross-platform desktop application for **Nuclear Material Accountancy and Control (NMAC)**. Built with C++ and the Qt Framework, it is designed to help nuclear facilities maintain accurate, auditable, and IAEA-compliant records of all nuclear material under their custody — while also serving as an educational platform for safeguards training.
+**AIR** is a cross-platform desktop application for **Nuclear Material Accounting and Control (NMAC)**. It is built in C++ with the Qt framework. It keeps the State's nuclear material records, prepares the reports and declarations required under its safeguards agreements with the IAEA, and shows what is due and when.
 
-> 🎓 **Open Source — Educational Tool** | IAEA Safeguards Compliant | INFCIRC/153 & Subsidiary Arrangements Code 10
+AIR is organised around the three safeguards instruments a State may have in force:
 
----
-
-## ✨ Features
-
-### 🔐 Security Architecture
-- **Zero Trust Design** — Identity re-verification is required for every sensitive operation, not just at login.
-- **Tamper-Evident Audit Log** — Every transaction is stored with a SHA-256 cryptographic hash. Any external modification to the database is immediately detected and visually flagged in red on the Home Dashboard.
-- **Role-Based Access Control (RBAC)** — Three user roles: Administrator, Read-Write, and Read-Only, each with enforced permissions throughout the application.
-- **Air-Gapped Operation** — No network connection required. All data stays on the local machine.
-- **Login Protection** — CAPTCHA challenge after 3 failed attempts; 5-minute lockout after 5 failures.
-
-### 📋 Operations Modules
-| Module | Description |
-|---|---|
-| **ICR** — Inventory Change Report | Record all nuclear material receipts, shipments, and transfers |
-| **LII** — List of Inventory Items | Physical Inventory Listing (PIL) for all items in a Material Balance Area |
-| **NLI** — Nuclear Loss Items | Record nuclear losses (fission, discard, accidental loss) |
-| **MBR** — Material Balance Report | Periodic IAEA submission summarizing material balance |
-| **General Ledger** | Master chronological accountancy record with running balance |
-
-### 🎓 Safeguards Training Simulator
-A fully isolated training environment that injects realistic safeguards scenarios into a sandboxed database — your operational data is never affected.
-
-| Level | Module | Scenario |
+| Menu | Instrument | Legal basis |
 |---|---|---|
-| Beginner | 1.1 | The Baseline Receipt |
-| Beginner | 1.2 | The Reactor Cycle |
-| Intermediate | 2.1 | Shipper/Receiver Differences (SRD) |
-| Intermediate | 2.2 | Physical Inventory Taking (PIT) |
-| Intermediate | 2.3 | MUF Evaluation |
-| Advanced | 3.1 | Protracted Diversion Detection |
-| Advanced | 3.2 | The Substituted Dummy Assembly |
-
-### 📄 PDF Reporting
-Generate IAEA-compliant reports directly from the application — ICR, LII, NLI, MBR, and General Ledger — ready for submission to national or international regulatory bodies.
+| **SQP** | Small Quantities Protocol | INFCIRC/153 para. 37; GOV/INF/276/Mod.1 |
+| **CSA** | Comprehensive Safeguards Agreement | INFCIRC/153 (Corrected), Subsidiary Arrangements Code 10 |
+| **AP** | Additional Protocol | INFCIRC/540 (Corrected) |
 
 ---
 
-## 🚀 Getting Started
+## Operations
 
-### Installation
+### 1. Small Quantities Protocol (SQP)
+| Page | Purpose |
+|---|---|
+| 1.1 SQP Eligibility Monitor | Checks holdings against the para. 37 limits: 1 effective kg of special fissionable material, 10 t natural U and DU above 0.5 %, 20 t DU at or below 0.5 %, 20 t thorium. It also checks the facility condition, and flags utilisation of 80 % or more. |
+| 1.2 Initial Report | One-time declaration of all nuclear material, by location |
+| 1.3 Annual Inventory Change Report | Yearly changes, or a nil statement |
+| 1.4 Facility Decision Notification | Decision to construct or authorise a facility |
+| 1.5 Exempted Material Register | Material exempted under paras. 36–37, and de-exemptions |
 
-**🍎 macOS (.dmg)**
-Download `AIR-Simulator-Mac.dmg` and double-click to open it. Drag the AIR icon into your Applications folder. On first launch, macOS may show a security warning because the app is not from the App Store — this is expected for open-source tools. To open it, right-click the AIR app and select **Open**, then click **Open Again** in the dialog. If the warning persists, go to **System Preferences → Security & Privacy** and click **Open Anyway**. After this one-time step, AIR opens normally with a double-click.
+### 2. Comprehensive Safeguards Agreement (CSA)
+| Page | Purpose |
+|---|---|
+| 2.1 Facility & MBA/KMP Setup | Registers of facilities and LOFs, material balance areas and key measurement points. These feed every MBA/KMP list in AIR. |
+| 2.2 Design Information Questionnaire | DIQ submissions, updates and DIV |
+| 2.3 Inventory Change Report (ICR) | Receipts, shipments, losses and other changes. Increase and decrease codes post to the correct side automatically. |
+| 2.4 Physical Inventory Listing (PIL/LII) | Item list for each MBA, including thorium |
+| 2.5 Material Balance Report (MBR) | Material balance entries with automatic MUF evaluation (book inventory against PE) |
+| 2.6 Nuclear Losses & Special Reports | Nuclear loss items, and para. 68 special reports |
+| 2.7 Shipper/Receiver Differences | Difference, percentage and significance (more than 3σ) |
+| 2.8 International Transfer Notifications | Imports and exports, with the one-effective-kilogram check (para. 104) |
+| 2.9 General Ledger | Chronological accountancy record with running balance |
 
-**🪟 Windows (.zip)**
-Download `AIR-Simulator-Windows.zip`. Before running, you must extract it — right-click the file and select **Extract All**, then open the extracted folder. Double-click `AIR.exe` to launch. If Windows Defender SmartScreen shows a blue warning, click **More info** then **Run anyway**. This prompt appears because the app is not yet code-signed, not because it is harmful.
+### 3. Additional Protocol (AP)
+| Page | Article |
+|---|---|
+| 3.1 Fuel-Cycle R&D | 2.a.(i), 2.a.(ii), 2.b.(i) |
+| 3.2 Site Description | 2.a.(iii) |
+| 3.3 Annex I Manufacturing | 2.a.(iv) |
+| 3.4 Mines and Concentration Plants | 2.a.(v) |
+| 3.5 Source Material | 2.a.(vi) |
+| 3.6 Exempted and Terminated Material | 2.a.(vii) |
+| 3.7 Intermediate and High-Level Waste | 2.a.(viii), 3.e (declared 180 days before processing) |
+| 3.8 Annex II Exports | 2.a.(ix), 3.d (quarterly, within 60 days) |
+| 3.9 Ten-Year Fuel-Cycle Plans | 2.a.(x) |
+| 3.10 Complementary Access Log | Arts. 4–6 |
+| 3.11 Declaration Calendar | Every deadline that applies to the State: AP initial and annual (15 May) declarations, quarterly Annex II reports, waste notices, monthly ICRs, the SQP annual report, special reports and transfer notifications. Each is shown as submitted, due soon or overdue. |
 
-**🐧 Linux (.AppImage)**
-Download `AIR-Simulator-Linux.AppImage`. Before running, mark it as executable by right-clicking → **Properties → Permissions** → check **Allow executing file as program**. Alternatively, open a terminal in the download folder and run:
+### Shared functions
+- **Home dashboard**: data-integrity status, upcoming declarations, the agreements in force, and previews of the ledger and the MBR.
+- **Material codes** (Code 10), and **PDF / CSV export** of every register and report.
+- **Audit Trail**: every sign-in, change, deletion, export and refused action.
+- **Administration**: user management, backup and restore, and System Settings (State, safeguards authority, default facility, agreements in force).
+
+---
+
+## Roles
+
+| Role | Access |
+|---|---|
+| **Admin** | Everything: all records, users and roles, backup/restore, System Settings |
+| **Operator** | Read-write: creates, edits and deletes records and prepares reports. Deletions need the user's password again. |
+| **Inspector** | Read-only: views all records and the audit trail, and exports reports |
+
+Permissions are enforced in the user interface and again in the database layer. A refused write is recorded in the audit trail.
+
+## Security
+- **Re-authentication**: deleting records, restoring backups, changing roles and resetting passwords require the user's own password.
+- **Tamper evidence**: every record carries a SHA-256 signature, and the audit trail is a SHA-256 hash chain. Any change made outside AIR is flagged in red on the Home dashboard and in the registers.
+- **Passwords** are stored salted and hashed (iterated SHA-256). They must be at least 8 characters long and contain an upper-case letter, a lower-case letter, a digit and a symbol.
+- **Sign-in protection**: a CAPTCHA appears after 3 failed attempts, and the account is locked for 5 minutes after 5.
+- **Offline**: no network connection is needed. All data stays on the local machine.
+
+---
+
+## Installation
+
+**macOS (.dmg)**: open `AIR-Mac.dmg` and drag AIR into Applications. On first launch, right-click the app and choose **Open**.
+
+**Windows (.zip)**: extract `AIR-Windows.zip` and run `AIR.exe`. If SmartScreen appears, choose **More info → Run anyway**; the app is not yet code-signed.
+
+**Linux (.AppImage)**:
 ```bash
-chmod +x AIR-Simulator-Linux.AppImage
-./AIR-Simulator-Linux.AppImage
+chmod +x AIR-Linux.AppImage
+```
+```bash
+./AIR-Linux.AppImage
 ```
 
----
+### First launch
+1. Sign in as `admin` with password `Admin@123`. AIR requires you to choose a new password before it continues.
+2. Open **Administration → System Settings**. Set the State, the safeguards authority and the default facility. Select the agreements in force: CSA, or CSA with SQP; whether the AP is in force; and its entry-into-force date.
+3. Under **CSA → 2.1**, register your facilities, MBAs and KMPs.
+4. Under **Administration → User Management**, create an account for each Operator and Inspector.
 
-### First Launch
-
-1. On first launch, AIR automatically creates a fresh database. Log in with the default credentials:
-
-   | Field | Value |
-   |---|---|
-   | Username | `admin` |
-   | Password | `Admin@123` |
-
-2. **Change the default password immediately.** Go to **Administration → User Management**, select the admin account, and set a strong password.
-
-3. **Create operator accounts.** Navigate to **Administration → User Management** and create profiles for each user, assigning the appropriate role:
-   - **Administrator** — Full access including user management and backup/restore
-   - **Read-Write** — Can enter data and generate reports
-   - **Read-Only** — Can view data and reports only
-
-4. Assign each user their Material Balance Area (MBA) during account creation to control data access scope.
+Data is stored in `Documents/air_inventory.db`, and user accounts in `Documents/air_users.db`. Use **Administration → Backup & Restore** for regular backups.
 
 ---
 
-## 📚 Documentation
+## Building from source
+Requires Qt 5.15 or Qt 6 (Widgets, Sql, PrintSupport, Svg) and a C++17 compiler.
+```bash
+qmake AIR.pro && make -j
+```
 
-The full **AIR User Manual** is bundled inside the application under **Resources & Documentation** on the intro screen, and covers all modules, security architecture, IAEA compliance, training scenarios, and troubleshooting.
+## Documentation
+The **AIR User Manual** (`docs/AIR-User-Manual.pdf`) and the reference texts INFCIRC/153 and Code 10 are bundled with the application. Open them from **Resources & Documentation** on the intro screen.
 
-Key reference documents also included:
-- **INFCIRC/153** — The legal basis for IAEA comprehensive safeguards agreements
-- **Subsidiary Arrangements (Code 10)** — Detailed safeguards implementation procedures
-
----
-
-## 🏗️ Built With
-
-- **C++17** with the **Qt 6 Framework** (Widgets, SQL, PrintSupport)
-- **SQLite** — Local encrypted database, no server required
-- **SHA-256** cryptographic hashing via Qt's `QCryptographicHash`
-- **GitHub Actions** — Automated CI/CD builds for Linux (AppImage), Windows (.exe), and macOS (.dmg)
-
----
-
-## 🌍 Compliance
-
-AIR is designed in alignment with:
-- **IAEA INFCIRC/153** — Comprehensive Safeguards Agreements
-- **Subsidiary Arrangements, General Part (Code 10)**
-- **IAEA Safeguards Glossary** — Material types, change codes, and reporting formats
-
----
-
-## ⚠️ Disclaimer
-
-AIR is an **educational and research tool**. It is not a certified IAEA system and should not be used as the sole accountancy system for a licensed nuclear facility without appropriate validation and regulatory approval.
-
----
+## Notice
+AIR helps a State keep its records and prepare its declarations. Each report should be reviewed by the State or regional safeguards authority before it is submitted to the IAEA.
