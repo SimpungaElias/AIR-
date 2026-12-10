@@ -9,6 +9,10 @@
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QtMath>
+#include <QFrame>
+#include <QSettings>
+#include "../Theme.h"
+#include "../../core/Safeguards.h"
 
 HomeWidget::HomeWidget(QWidget *parent) : QWidget(parent) {
     setupUI();
@@ -19,6 +23,32 @@ void HomeWidget::setupUI() {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(10, 10, 10, 10);
     mainLayout->setSpacing(15);
+
+    // --- 0. Status cards: integrity, upcoming declarations, agreements ---
+    QHBoxLayout *cards = new QHBoxLayout;
+    cards->setSpacing(12);
+    auto makeCard = [&](const QString &heading, QLabel *&body) {
+        QFrame *card = new QFrame;
+        card->setObjectName("HomeCard");
+        card->setStyleSheet("QFrame#HomeCard { background-color: white; border: 2px solid #003366; border-radius: 4px; }");
+        QVBoxLayout *l = new QVBoxLayout(card);
+        l->setContentsMargins(12, 8, 12, 10);
+        l->setSpacing(4);
+        QLabel *h = new QLabel(heading);
+        h->setStyleSheet("color: #003366; font-weight: bold; font-size: 10pt; border: none;");
+        body = new QLabel;
+        body->setTextFormat(Qt::RichText);
+        body->setWordWrap(true);
+        body->setStyleSheet("border: none; color: #333;");
+        body->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+        l->addWidget(h);
+        l->addWidget(body, 1);
+        cards->addWidget(card, 1);
+    };
+    makeCard("Data Integrity", cardIntegrity);
+    makeCard("Upcoming Declarations", cardDeadlines);
+    makeCard("Safeguards Agreements", cardAgreements);
+    mainLayout->addLayout(cards);
 
     // --- 1. General Ledger Section ---
     QLabel *glHeader = new QLabel("<h2>General Ledger Preview</h2>");
@@ -91,7 +121,59 @@ void HomeWidget::setupGLPreview(QVBoxLayout *layout) {
     layout->addWidget(glTable);
 }
 
+void HomeWidget::refreshCards() {
+    // Integrity
+    const AuditChainStatus chain = DatabaseManager::instance().verifyAuditChain();
+    const int tampered = DatabaseManager::instance().countTamperedRecords();
+    QString integ;
+    integ += chain.intact
+        ? QString("<span style='color:#27ae60; font-weight:bold;'>&#10004; Audit chain verified</span> (%1 entries)").arg(chain.entries)
+        : QString("<span style='color:#c0392b; font-weight:bold;'>&#10008; Audit chain broken at entry #%1</span>").arg(chain.firstBrokenId);
+    integ += "<br>";
+    integ += tampered == 0
+        ? QString("<span style='color:#27ae60; font-weight:bold;'>&#10004; All signed records verified</span>")
+        : QString("<span style='color:#c0392b; font-weight:bold;'>&#10008; %1 record(s) altered outside AIR</span>").arg(tampered);
+    cardIntegrity->setText(integ);
+
+    // Deadlines
+    const QList<Safeguards::Obligation> next = Safeguards::upcomingObligations(QDate::currentDate(), 3);
+    if (next.isEmpty()) {
+        cardDeadlines->setText("<span style='color:#27ae60;'>No outstanding declarations.</span>");
+    } else {
+        QString html;
+        for (const Safeguards::Obligation &o : next) {
+            const Safeguards::ObligationStatus st = Safeguards::statusOf(o);
+            QString colour = "#0056b3";
+            if (st == Safeguards::ObligationStatus::Overdue) colour = "#c0392b";
+            else if (st == Safeguards::ObligationStatus::DueSoon) colour = "#e67e22";
+            html += QString("<span style='color:%1; font-weight:bold;'>%2</span> &nbsp;%3 — %4<br>")
+                    .arg(colour, o.due.toString("yyyy-MM-dd"), o.agreement, o.title.toHtmlEscaped());
+        }
+        cardDeadlines->setText(html);
+    }
+
+    // Agreements
+    QSettings s;
+    const QString regime = s.value("Org/regime", "CSA").toString();
+    const bool ap = s.value("Org/apInForce", true).toBool();
+    QString agr = QString("<b>State:</b> %1<br>").arg(Theme::stateName().isEmpty()
+                     ? QString("<span style='color:#e67e22;'>not set — see System Settings</span>")
+                     : Theme::stateName().toHtmlEscaped());
+    agr += QString("<b>CSA:</b> %1<br>").arg(regime == "CSA with SQP" ? "in force, with SQP" : "in force (full reporting)");
+    agr += QString("<b>AP:</b> %1").arg(ap ? "in force" : "not in force");
+    if (regime == "CSA with SQP") {
+        const auto res = Safeguards::evaluateSqpEligibility(Safeguards::HoldingsSource::PhysicalInventory);
+        QString colour = "#27ae60";
+        if (res.state == Safeguards::EligibilityState::Approaching) colour = "#e67e22";
+        if (res.state == Safeguards::EligibilityState::NotEligible) colour = "#c0392b";
+        agr += QString("<br><span style='color:%1; font-weight:bold;'>%2</span>")
+               .arg(colour, Safeguards::resultText(res));
+    }
+    cardAgreements->setText(agr);
+}
+
 void HomeWidget::refreshData() {
+    refreshCards();
     // ==========================================
     // 1. REFRESH GENERAL LEDGER (WITH TAMPER CHECK)
     // ==========================================

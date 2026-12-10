@@ -1,5 +1,6 @@
 #include "BackupRestoreWidget.h"
 #include "../../db/DatabaseManager.h"
+#include "../dialogs/ReauthDialog.h"
 #include <QVBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
@@ -16,10 +17,10 @@ void BackupRestoreWidget::setupUI() {
     mainLayout->setContentsMargins(10, 10, 10, 10);
 
     // Header Title
-    mainLayout->addWidget(new QLabel("<h2>Database Backup & Restore</h2>"));
+    mainLayout->addWidget(new QLabel("<h2 style='color:#003366;'>Database Backup & Restore</h2>"));
 
     // "Add new record" button
-    QPushButton *btnAdd = new QPushButton("+ Add new record");
+    QPushButton *btnAdd = new QPushButton("+ Create new backup");
     btnAdd->setStyleSheet("background-color: #ecf0f1; border: 1px solid #ccc; padding: 6px; font-weight: bold; color: #333; text-align: left;");
     connect(btnAdd, &QPushButton::clicked, this, &BackupRestoreWidget::toggleAddForm);
     mainLayout->addWidget(btnAdd);
@@ -36,7 +37,7 @@ void BackupRestoreWidget::setupUI() {
     formGrid->addWidget(new QLabel("Title:"), 0, 0); formGrid->addWidget(txtTitle, 0, 1);
     formGrid->addWidget(new QLabel("Description:"), 0, 2); formGrid->addWidget(txtDesc, 0, 3);
     
-    QPushButton *btnSave = new QPushButton("Update (Create Backup)"); 
+    QPushButton *btnSave = new QPushButton("Create Backup"); 
     btnSave->setStyleSheet("background-color: #27ae60; color: white; font-weight: bold; padding: 5px 15px;");
     connect(btnSave, &QPushButton::clicked, this, &BackupRestoreWidget::createBackup);
     
@@ -50,6 +51,8 @@ void BackupRestoreWidget::setupUI() {
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setAlternatingRowColors(true);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->verticalHeader()->setVisible(false);
     
     // Restore/Delete Buttons
     QHBoxLayout *actionLay = new QHBoxLayout;

@@ -1,5 +1,6 @@
 #include "NLIWidget.h"
-#include "PinDialog.h"
+#include "../dialogs/ReauthDialog.h"
+#include "../UiHelpers.h"
 #include "../../db/DatabaseManager.h"
 #include "../../utils/ReportGenerator.h"
 #include <QHeaderView>
@@ -35,31 +36,6 @@ static const QString BTN_DANGER =
     "  padding: 8px 16px; border-radius: 4px; border: none; font-size: 10pt; }"
     "QPushButton:hover { background-color: #a93226; }";
 
-static const QList<QPair<QString,QString>> COUNTRY_LIST = {
-    {"AF","Afghanistan"},{"AL","Albania"},{"DZ","Algeria"},{"AR","Argentina"},
-    {"AM","Armenia"},{"AU","Australia"},{"AT","Austria"},{"AZ","Azerbaijan"},
-    {"BD","Bangladesh"},{"BY","Belarus"},{"BE","Belgium"},{"BR","Brazil"},
-    {"BG","Bulgaria"},{"CM","Cameroon"},{"CA","Canada"},{"CL","Chile"},
-    {"CN","China"},{"CO","Colombia"},{"HR","Croatia"},{"CU","Cuba"},
-    {"CZ","Czech Republic"},{"DK","Denmark"},{"EC","Ecuador"},{"EG","Egypt"},
-    {"ET","Ethiopia"},{"FI","Finland"},{"FR","France"},{"GE","Georgia"},
-    {"DE","Germany"},{"GH","Ghana"},{"GR","Greece"},{"HU","Hungary"},
-    {"IN","India"},{"ID","Indonesia"},{"IR","Iran"},{"IQ","Iraq"},
-    {"IE","Ireland"},{"IL","Israel"},{"IT","Italy"},{"JP","Japan"},
-    {"JO","Jordan"},{"KZ","Kazakhstan"},{"KE","Kenya"},{"KR","Republic of Korea"},
-    {"KW","Kuwait"},{"KG","Kyrgyzstan"},{"LA","Laos"},{"LB","Lebanon"},
-    {"LY","Libya"},{"LT","Lithuania"},{"MX","Mexico"},{"MA","Morocco"},
-    {"MM","Myanmar"},{"NL","Netherlands"},{"NZ","New Zealand"},{"NG","Nigeria"},
-    {"NO","Norway"},{"PK","Pakistan"},{"PE","Peru"},{"PH","Philippines"},
-    {"PL","Poland"},{"PT","Portugal"},{"QA","Qatar"},{"RO","Romania"},
-    {"RU","Russia"}, {"RW","Rwanda"},{"SA","Saudi Arabia"},{"SN","Senegal"},{"RS","Serbia"},
-    {"SK","Slovakia"},{"SI","Slovenia"},{"ZA","South Africa"},{"ES","Spain"},
-    {"LK","Sri Lanka"},{"SD","Sudan"},{"SE","Sweden"},{"CH","Switzerland"},
-    {"SY","Syria"},{"TW","Taiwan"},{"TJ","Tajikistan"},{"TH","Thailand"},
-    {"TN","Tunisia"},{"TR","Turkey"},{"TM","Turkmenistan"},{"UA","Ukraine"},
-    {"AE","United Arab Emirates"},{"GB","United Kingdom"},{"US","United States"},
-    {"UZ","Uzbekistan"},{"VE","Venezuela"},{"VN","Vietnam"},{"YE","Yemen"},{"ZW","Zimbabwe"},
-};
 
 NLIWidget::NLIWidget(QWidget *parent) : QWidget(parent), lineCounter(1) {
     setupUI(); loadData();
@@ -68,7 +44,7 @@ NLIWidget::NLIWidget(QWidget *parent) : QWidget(parent), lineCounter(1) {
 void NLIWidget::setupUI() {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(15,15,15,15); mainLayout->setSpacing(12);
-    QLabel *title = new QLabel("<h2>Nuclear Loss Items (NLI) - Operations</h2>");
+    QLabel *title = new QLabel("<h2>2.6 &nbsp;Nuclear Loss Items (NLI)</h2>");
     title->setStyleSheet("color: #003366;"); mainLayout->addWidget(title);
     setupReportHeader(mainLayout); setupInputForm(mainLayout); setupTable(mainLayout);
 }
@@ -83,12 +59,7 @@ void NLIWidget::setupReportHeader(QVBoxLayout *layout) {
     // Row 0: Country (searchable) | Date
     grid->addWidget(new QLabel("Country:"), 0, 0);
     comboCountry = new QComboBox();
-    comboCountry->setEditable(true);
-    comboCountry->setInsertPolicy(QComboBox::NoInsert);
-    comboCountry->completer()->setCompletionMode(QCompleter::PopupCompletion);
-    comboCountry->completer()->setFilterMode(Qt::MatchContains);
-    for (auto &p : COUNTRY_LIST) comboCountry->addItem(p.first + " — " + p.second, p.first);
-    comboCountry->setCurrentIndex(comboCountry->findData("AT"));
+    Theme::populateCountryCombo(comboCountry);
     grid->addWidget(comboCountry, 0, 1);
 
     grid->addWidget(new QLabel("Date:"), 0, 2);
@@ -99,8 +70,8 @@ void NLIWidget::setupReportHeader(QVBoxLayout *layout) {
     // Row 1: Facility (editable+placeholder) | Report No (spinbox)
     grid->addWidget(new QLabel("Facility:"), 1, 0);
     txtFacility = new QLineEdit();
-    txtFacility->setPlaceholderText("e.g. Compton Research Reactor");
-    txtFacility->setText("Compton Research Reactor");
+    txtFacility->setPlaceholderText("Facility name");
+    txtFacility->setText(Theme::defaultFacility());
     grid->addWidget(txtFacility, 1, 1);
 
     grid->addWidget(new QLabel("Report No:"), 1, 2);
@@ -114,10 +85,7 @@ mbaLay->setSpacing(6);
 comboMBA = new QComboBox();
 comboMBA->setEditable(true);
 comboMBA->setInsertPolicy(QComboBox::NoInsert);
-comboMBA->addItems({"CRRF", "EULE", "EXT", "DKNZ"});
-QSettings nliS;
-for (const QString &m : nliS.value("NLI/savedMBAs").toStringList())
-    if (comboMBA->findText(m) < 0) comboMBA->addItem(m);
+UiHelpers::fillMbaCombo(comboMBA, "NLI/savedMBAs");
 QPushButton *btnSaveMBA = new QPushButton("Save MBA");
 btnSaveMBA->setStyleSheet(
     "QPushButton { background-color:#ecf0f1; color:#003366; font-weight:bold;"
@@ -125,6 +93,7 @@ btnSaveMBA->setStyleSheet(
     "QPushButton:hover { background-color:#003366; color:white; }");
 btnSaveMBA->setFixedHeight(30);
 btnSaveMBA->setCursor(Qt::PointingHandCursor);
+btnSaveMBA->setProperty(Theme::WRITE_PROPERTY, true);
 connect(btnSaveMBA, &QPushButton::clicked, [this](){
     QString t = comboMBA->currentText().trimmed(); if (t.isEmpty()) return;
     if (comboMBA->findText(t) < 0) {
@@ -144,6 +113,7 @@ grid->addLayout(mbaLay, 2, 1, 1, 3);
 void NLIWidget::setupInputForm(QVBoxLayout *layout) {
     QGroupBox *grp = new QGroupBox("Add Loss Item");
     grp->setStyleSheet(GB_STYLE);
+    grp->setProperty(Theme::ENTRY_FORM_PROPERTY, true);
     QGridLayout *grid = new QGridLayout(grp);
     grid->setHorizontalSpacing(12); grid->setVerticalSpacing(10);
     grid->setContentsMargins(10,8,10,10);
@@ -156,7 +126,11 @@ void NLIWidget::setupInputForm(QVBoxLayout *layout) {
     spinItems = new QSpinBox; spinItems->setValue(1); spinItems->setRange(1,9999);
     grid->addWidget(spinItems, 0, 3);
     grid->addWidget(new QLabel("Change Code:"), 0, 4);
-    comboCode = new QComboBox; comboCode->addItems({"LN","LD","LA"});
+    comboCode = new QComboBox;
+    comboCode->addItems({"LN","LD","LA"});
+    comboCode->setItemData(0, "LN — Nuclear loss", Qt::ToolTipRole);
+    comboCode->setItemData(1, "LD — Measured discard", Qt::ToolTipRole);
+    comboCode->setItemData(2, "LA — Accidental loss", Qt::ToolTipRole);
     grid->addWidget(comboCode, 0, 5);
 
     // Row 1: Uranium fields
@@ -185,8 +159,10 @@ void NLIWidget::setupInputForm(QVBoxLayout *layout) {
     // Row 3: Buttons
     QHBoxLayout *btnLay = new QHBoxLayout; btnLay->setSpacing(8); btnLay->addStretch();
     QPushButton *btnAdd = new QPushButton("Add Entry"); btnAdd->setStyleSheet(BTN_PRIMARY); btnAdd->setMinimumHeight(32);
+    btnAdd->setProperty(Theme::WRITE_PROPERTY, true);
     QPushButton *btnExport = new QPushButton("Export PDF"); btnExport->setStyleSheet(BTN_DARK); btnExport->setMinimumHeight(32);
     QPushButton *btnDelete = new QPushButton("Delete Selected"); btnDelete->setStyleSheet(BTN_DANGER); btnDelete->setMinimumHeight(32);
+    btnDelete->setProperty(Theme::WRITE_PROPERTY, true);
     connect(btnAdd, &QPushButton::clicked, this, &NLIWidget::addEntry);
     connect(btnExport, &QPushButton::clicked, this, &NLIWidget::exportPDF);
     connect(btnDelete, &QPushButton::clicked, this, &NLIWidget::deleteEntry);
@@ -231,6 +207,10 @@ void NLIWidget::loadData() {
 }
 
 void NLIWidget::addEntry() {
+    if (txtBatch->text().trimmed().isEmpty()) {
+        QMessageBox::warning(this, "Input Error", "Batch Identity is required.");
+        return;
+    }
     QMap<QString,QVariant> data;
     data["batch"]        = txtBatch->text();
     data["items"]        = spinItems->value();
@@ -250,12 +230,9 @@ void NLIWidget::addEntry() {
 void NLIWidget::deleteEntry() {
     int row = table->currentRow();
     if (row < 0) { QMessageBox::warning(this,"Select Item","Please select a row to delete."); return; }
-    if (DatabaseManager::instance().currentDatabaseName().contains("AIR_Training")) {
-        PinDialog authDialog(this);
-        if (authDialog.exec() != QDialog::Accepted) { qDebug() << "Zero Trust: blocked."; return; }
-    }
     int id = table->item(row,0)->data(Qt::UserRole).toInt();
     if (QMessageBox::question(this,"Confirm","Delete this nuclear loss entry?",QMessageBox::Yes|QMessageBox::No)==QMessageBox::Yes) {
+        if (!ReauthDialog::confirm(this, "Delete nuclear loss entry " + table->item(row,1)->text())) return;
         if (DatabaseManager::instance().deleteNLIEntry(id)) loadData();
         else QMessageBox::critical(this,"Error","Failed to delete entry from database.");
     }
@@ -263,10 +240,6 @@ void NLIWidget::deleteEntry() {
 
 void NLIWidget::exportPDF() {
     if (table->rowCount() == 0) { QMessageBox::warning(this,"Export Error","The list is empty."); return; }
-    if (DatabaseManager::instance().currentDatabaseName().contains("AIR_Training")) {
-        PinDialog authDialog(this);
-        if (authDialog.exec() != QDialog::Accepted) { qDebug() << "Zero Trust: blocked."; return; }
-    }
     QString fileName = QFileDialog::getSaveFileName(this,"Save NLI Report","NLI_Report.pdf","PDF Files (*.pdf)");
     if (fileName.isEmpty()) return;
     QString countryCode = comboCountry->currentData().toString();
@@ -294,8 +267,15 @@ void NLIWidget::exportPDF() {
         }
         QSqlQuery pq(tempDb); pq.exec("SELECT * FROM temp_nli");
         if (ReportGenerator::generateNLI_PDF(fileName, header, pq))
+        {
+            DatabaseManager::instance().logAudit("EXPORT", "NLI", "Nuclear Loss Items PDF");
             QMessageBox::information(this,"Success","NLI Report saved successfully.");
+        }
         else QMessageBox::critical(this,"Error","Failed to generate PDF.");
     }
     QSqlDatabase::removeDatabase("TempNLI");
+}
+
+void NLIWidget::refreshMBAList() {
+    UiHelpers::fillMbaCombo(comboMBA, "NLI/savedMBAs");
 }

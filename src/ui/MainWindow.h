@@ -4,56 +4,70 @@
 #include <QMainWindow>
 #include <QStackedWidget>
 #include <QVBoxLayout>
-#include <QPushButton> // <--- ADDED: Required for the new buttons
-#include "views/HomeWidget.h"
-#include "views/AdminWidget.h"
-#include "views/BackupRestoreWidget.h"
-#include "views/TrainingWidget.h"
+#include <QPushButton>
+#include <QLabel>
+#include <QMenu>
+#include <QList>
 
-// Forward declaration
+class HomeWidget;
 class ReceiptWidget;
 class GeneralLedgerWidget;
 class LIIWidget;
 class NLIWidget;
 class MBRWidget;
+class AdminWidget;
+class BackupRestoreWidget;
 
+// Main window. Navigation:
+//   Home | SQP (Small Quantities Protocol) | CSA (Comprehensive Safeguards
+//   Agreement) | AP (Additional Protocol) | Audit Trail | Administration
 class MainWindow : public QMainWindow {
     Q_OBJECT
 
 public:
     explicit MainWindow(QWidget *parent = nullptr);
-    void setUserRole(const QString &role); 
+    void setUserRole(const QString &role);
 
 signals:
-    void logoutRequested(); // <--- ADDED: Signal to tell main.cpp to logout
+    void logoutRequested();
 
 private slots:
-    void switchView(int index);
-    void quitScenario(); // <--- ADDED: Slot to exit training mode
-    void logout();       // <--- ADDED: Slot to handle logout logic
+    void logout();
+    void changePassword();
 
 private:
-    void setupUI();                         
-    void setupHeader(QVBoxLayout *layout);  
-    
-    QString currentUserRole;
-    
-    QStackedWidget *stack;
+    void setupUI();
+    void setupHeader(QVBoxLayout *layout);
+    void buildPages();
+    int addPage(QWidget *page);
+    void showPage(QWidget *page, QPushButton *navButton);
+    void setActiveNav(QPushButton *target);
+    QPushButton *createNavButton(const QString &text);
+    QMenu *createMenu(QPushButton *button, const QString &heading);
+    void addMenuEntry(QMenu *menu, QPushButton *navButton, const QString &label, QWidget *page);
+    void connectDataSignals(QWidget *page);
 
-    // Header Buttons (Dynamic Access)
-    QPushButton *btnQuitScenario; // <--- ADDED
-    QPushButton *btnLogout;       // <--- ADDED
-    
-    // Widgets
+    QString currentUserRole;
+    QStackedWidget *stack;
+    QWidget *navBox;
+    QLabel *lblUser;
+    QPushButton *btnHome, *btnSQP, *btnCSA, *btnAP, *btnAudit, *btnAdmin;
+    QList<QPushButton*> navButtons;
+
+    // Pages
     HomeWidget *homeWidget;
-    AdminWidget *adminWidget; 
     ReceiptWidget *receiptWidget;
     GeneralLedgerWidget *glWidget;
-    BackupRestoreWidget *backupWidget;
-    LIIWidget *liiWidget; 
+    LIIWidget *liiWidget;
     NLIWidget *nliWidget;
-    TrainingWidget *trainingWidget;
-    MBRWidget *mbrWidget; 
+    MBRWidget *mbrWidget;
+    AdminWidget *adminWidget;
+    BackupRestoreWidget *backupWidget;
+    QWidget *sqpPages[5];
+    QWidget *csaPages[9];
+    QWidget *apPages[11];
+    QWidget *auditPage;
+    QWidget *settingsPage;
 };
 
 #endif // MAINWINDOW_H

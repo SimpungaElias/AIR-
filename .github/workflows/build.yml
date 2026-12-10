@@ -1,4 +1,4 @@
-name: Build AIR Simulator
+name: Build AIR NMAC System
 
 on:
   push:
@@ -11,8 +11,9 @@ jobs:
     name: Build on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        os: [ubuntu-22.04, windows-latest, macos-15-intel]
 
     steps:
     - name: Checkout Code
@@ -45,17 +46,17 @@ jobs:
         mkdir -p AppDir/usr/bin
         cp bin/AIR AppDir/usr/bin/
 
-        echo -e "[Desktop Entry]\nName=AIR Simulator\nExec=AIR\nIcon=air\nType=Application\nCategories=Utility;" > AppDir/AIR.desktop
+        echo -e "[Desktop Entry]\nName=AIR NMAC System\nExec=AIR\nIcon=air\nType=Application\nCategories=Utility;" > AppDir/AIR.desktop
         cp icons/air.png AppDir/
 
-        export VERSION=1.0.0
+        export VERSION=2.0.0
 
         # Run the tool on our isolated AppDir container
         ./linuxdeployqt.AppImage AppDir/usr/bin/AIR -unsupported-allow-new-glibc -appimage
 
         # --- THE FIX: Move ONLY the AppImage to a clean folder ---
         mkdir -p release-build
-        mv AIR*.AppImage release-build/AIR-Simulator-Linux.AppImage || true
+        mv AIR*.AppImage release-build/AIR-Linux.AppImage || true
 
     # ==========================================
     # 2. MAC: Build & Create a .DMG Installer
@@ -65,6 +66,13 @@ jobs:
       env:
         MACOSX_DEPLOYMENT_TARGET: "11.0"
       run: |
+        # Xcode 26 no longer ships AGL; strip it from the Qt mkspecs before qmake runs
+        QT_SPECS="$(qmake -query QT_HOST_DATA)/mkspecs"
+        QT_LIBS="$(qmake -query QT_INSTALL_LIBS)"
+        grep -rl --include="*.pri" --include="*.prl" --include="*.conf" "framework AGL" "$QT_SPECS" "$QT_LIBS" | xargs sed -i '' -e 's/ *-framework AGL//g' || true
+        grep -rl --include="*.pri" --include="*.prl" --include="*.conf" "AGL.framework" "$QT_SPECS" "$QT_LIBS" | xargs sed -i '' -e 's#[^ ]*/AGL.framework/Headers/*##g' || true
+        grep -rn --include="*.pri" --include="*.prl" --include="*.conf" "AGL" "$QT_SPECS" "$QT_LIBS" || echo "No AGL references left in Qt build files"
+
         qmake
         make -j4
 
@@ -74,7 +82,7 @@ jobs:
 
         # --- THE FIX: Create the DMG directly into a clean folder ---
         mkdir -p release-build
-        hdiutil create -volname "AIR Simulator" -srcfolder bin/AIR.app -ov -format UDZO release-build/AIR-Simulator-Mac.dmg
+        hdiutil create -volname "AIR" -srcfolder bin/AIR.app -ov -format UDZO release-build/AIR-Mac.dmg
 
     # ==========================================
     # 3. WINDOWS: Build & Bundle .DLL files
@@ -93,7 +101,7 @@ jobs:
 
         # --- THE FIX: Zip the Windows files into a clean folder ---
         mkdir -p release-build
-        7z a release-build/AIR-Simulator-Windows.zip ./bin/*
+        7z a release-build/AIR-Windows.zip ./bin/*
 
     # ==========================================
     # 4. SAVE ONLY THE FINISHED APPS!
@@ -101,5 +109,5 @@ jobs:
     - name: Upload Application Artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: AIR-Simulator-${{ matrix.os }}
+        name: AIR-${{ matrix.os }}
         path: release-build/

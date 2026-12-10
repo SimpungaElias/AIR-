@@ -1,9 +1,13 @@
 #include "ui/MainWindow.h"
 #include "ui/dialogs/LoginDialog.h"
 #include "ui/dialogs/AIR_SplashScreen.h"
+#include "ui/dialogs/ChangePasswordDialog.h"
 #include "db/UserDatabaseManager.h"
+#include "db/DatabaseManager.h"
+#include "core/Session.h"
 #include <QApplication>
 #include <QSettings>
+#include <QMessageBox>
 #include <QDebug>
 
 // --- MAC COLOR FIX ---
@@ -14,9 +18,9 @@
 int main(int argc, char *argv[]) {
     QApplication a(argc, argv);
 
-    // App metadata — used by QSettings to persist splash screen preference
+    // App metadata — used by QSettings for preferences and system settings
     a.setApplicationName("AIR");
-    a.setApplicationVersion("1.0.0");
+    a.setApplicationVersion("2.0.0");
     a.setOrganizationName("AIR_System");
 
 // =========================================================================
@@ -45,57 +49,59 @@ int main(int argc, char *argv[]) {
 #endif
 // =========================================================================
 
-    // 1. INITIALIZE USER DATABASE
-    // This creates the database file and the default admin user if missing.
+    // 1. DATABASES
+    // User store (creates the default admin account if missing) and the
+    // accountancy database (also holds the audit trail).
     if (!UserDatabaseManager::instance().connect()) {
         qCritical() << "Could not connect to User Database. Exiting.";
         return -1;
     }
+    if (!DatabaseManager::instance().connect()) {
+        QMessageBox::critical(nullptr, "AIR", "The accountancy database could not be opened.");
+        return -1;
+    }
 
-    // 2. SHOW SPLASH SCREEN (respects user's "don't show again" preference)
+    // 2. SPLASH SCREEN (respects the "show at startup" preference)
     QSettings settings;
-    bool showSplash = settings.value("showSplash", true).toBool();
-
-    if (showSplash) {
+    if (settings.value("showSplash", true).toBool()) {
         AIRSplashScreen splash;
         int result = splash.exec();
-
-        // Persist the checkbox state for next launch
         settings.setValue("showSplash", splash.shouldShowOnStartup());
-
-        // If user clicked Exit on the splash screen, quit immediately
-        if (result != QDialog::Accepted) {
-            return 0;
-        }
+        if (result != QDialog::Accepted) return 0;
     }
 
     // 3. LOGIN → MAIN WINDOW LOOP
     while (true) {
-        // Show Login Dialog
         LoginDialog login;
         if (login.exec() != QDialog::Accepted) {
-            return 0; // User closed/cancelled login, exit app
+            return 0;
         }
 
-        // Show Main Window
+        // The default administrator password must be changed at first use.
+        if (UserDatabaseManager::instance().isUsingDefaultPassword(login.getUsername())) {
+            ChangePasswordDialog change(true);
+            if (change.exec() != QDialog::Accepted) {
+                DatabaseManager::instance().logAudit("LOGOUT", "Security", "Default password not changed");
+                Session::instance().end();
+                continue;
+            }
+        }
+
         MainWindow w;
-        w.setUserRole(login.getRole()); // Pass the role (Administrator/Operator)
+        w.setUserRole(login.getRole());
         w.show();
 
-        // Loop Logic for Logout
         bool logoutClicked = false;
-
-        QObject::connect(&w, &MainWindow::logoutRequested, [&](){
+        QObject::connect(&w, &MainWindow::logoutRequested, [&]() {
             logoutClicked = true;
-            w.close(); // Close window to break the a.exec() loop below
+            w.close();
         });
 
-        a.exec(); // Blocks here until the main window is closed
+        a.exec();
+        if (!logoutClicked) DatabaseManager::instance().logAudit("LOGOUT", "Security", "Application closed");
+        Session::instance().end();
 
-        if (!logoutClicked) {
-            break; // User closed with 'X', exit completely
-        }
-        // If logoutClicked is true, loop repeats → new LoginDialog appears
+        if (!logoutClicked) break;
     }
 
     return 0;

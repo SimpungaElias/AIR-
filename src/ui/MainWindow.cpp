@@ -1,40 +1,44 @@
 #include "MainWindow.h"
+#include "Theme.h"
+#include "UiHelpers.h"
 #include "../db/DatabaseManager.h"
+#include "../core/Session.h"
+#include "../modules/ModuleSpec.h"
 
 #include "views/HomeWidget.h"
 #include "views/ReceiptWidget.h"
 #include "views/GeneralLedgerWidget.h"
 #include "views/LIIWidget.h"
 #include "views/NLIWidget.h"
+#include "views/MBRWidget.h"
 #include "views/AdminWidget.h"
 #include "views/BackupRestoreWidget.h"
-#include "views/TrainingWidget.h"
-#include "views/MBRWidget.h"
+#include "views/RecordModuleWidget.h"
+#include "views/SqpEligibilityWidget.h"
+#include "views/DeclarationCalendarWidget.h"
+#include "views/AuditLogWidget.h"
+#include "views/SystemSettingsWidget.h"
+#include "views/TabbedPage.h"
 
 #include "dialogs/AIR_SplashScreen.h"
+#include "dialogs/ChangePasswordDialog.h"
 
 #include <QSettings>
-#include <QVBoxLayout>
 #include <QHBoxLayout>
-#include <QLabel>
-#include <QPushButton>
 #include <QPixmap>
 #include <QStyle>
 #include <QFile>
 #include <QTextStream>
 #include <QApplication>
-#include <QMenu>
 #include <QMessageBox>
-#include <QDebug>
 #include <QSvgRenderer>
 #include <QPainter>
 #include <QScreen>
+#include <QWidgetAction>
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
-    DatabaseManager::instance().connect(); 
-
     QFile file(":/resources/styles/main.qss");
-    if(file.open(QFile::ReadOnly | QFile::Text)) {
+    if (file.open(QFile::ReadOnly | QFile::Text)) {
         QTextStream stream(&file);
         qApp->setStyleSheet(stream.readAll());
         file.close();
@@ -52,75 +56,196 @@ void MainWindow::setupUI() {
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
 
-    setupHeader(mainLayout);
-
-    // STACKED PAGES
     stack = new QStackedWidget();
-
-    homeWidget = new HomeWidget();          stack->addWidget(homeWidget); // 0
-    receiptWidget = new ReceiptWidget();    stack->addWidget(receiptWidget); // 1
-    glWidget = new GeneralLedgerWidget();   stack->addWidget(glWidget); // 2
-    adminWidget = new AdminWidget();        stack->addWidget(adminWidget); // 3
-    backupWidget = new BackupRestoreWidget(); stack->addWidget(backupWidget); // 4
-    liiWidget = new LIIWidget();            stack->addWidget(liiWidget); // 5
-    nliWidget = new NLIWidget();            stack->addWidget(nliWidget); // 6
-    trainingWidget = new TrainingWidget();  stack->addWidget(trainingWidget); // 7
-    mbrWidget = new MBRWidget();            stack->addWidget(mbrWidget); // 8
+    setupHeader(mainLayout);
+    buildPages();
 
     QWidget *body = new QWidget();
     QVBoxLayout *bodyLayout = new QVBoxLayout(body);
     bodyLayout->setContentsMargins(10, 10, 10, 10);
     bodyLayout->addWidget(stack);
-    
     mainLayout->addWidget(body);
+}
 
-    // CONNECTIONS
-    connect(receiptWidget, &ReceiptWidget::dataChanged, homeWidget, &HomeWidget::refreshData); 
-    connect(receiptWidget, &ReceiptWidget::dataChanged, [this](){ glWidget->refreshData(); });
+int MainWindow::addPage(QWidget *page) {
+    return stack->addWidget(page);
+}
+
+void MainWindow::connectDataSignals(QWidget *page) {
+    if (auto *r = qobject_cast<RecordModuleWidget*>(page))
+        connect(r, &RecordModuleWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
+}
+
+void MainWindow::buildPages() {
+    auto record = [this](const QString &key) {
+        RecordModuleWidget *w = new RecordModuleWidget(ModuleCatalog::spec(key));
+        return w;
+    };
+
+    homeWidget = new HomeWidget();
+    addPage(homeWidget);
+
+    // ── SQP ────────────────────────────────────────────────────────────────
+    sqpPages[0] = new SqpEligibilityWidget();
+    sqpPages[1] = record("sqp_initial_report");
+    sqpPages[2] = record("sqp_annual_report");
+    sqpPages[3] = record("sqp_facility_notice");
+    sqpPages[4] = record("sqp_exempted");
+
+    // ── CSA ────────────────────────────────────────────────────────────────
+    TabbedPage *registry = new TabbedPage();
+    for (const auto &k : {QPair<QString,QString>{"csa_facility", "Facilities & LOFs"},
+                          {"csa_mba", "Material Balance Areas"},
+                          {"csa_kmp", "Key Measurement Points"}}) {
+        RecordModuleWidget *w = record(k.first);
+        connectDataSignals(w);
+        registry->addPage(w, k.second);
+    }
+    csaPages[0] = registry;
+    csaPages[1] = record("csa_diq");
+    receiptWidget = new ReceiptWidget();   csaPages[2] = receiptWidget;
+    liiWidget = new LIIWidget();           csaPages[3] = liiWidget;
+    mbrWidget = new MBRWidget();           csaPages[4] = mbrWidget;
+    TabbedPage *losses = new TabbedPage();
+    nliWidget = new NLIWidget();
+    losses->addPage(nliWidget, "Nuclear Loss Items (NLI)");
+    RecordModuleWidget *special = record("csa_special_report");
+    connectDataSignals(special);
+    losses->addPage(special, "Special Reports (Para. 68)");
+    csaPages[5] = losses;
+    csaPages[6] = record("csa_srd");
+    csaPages[7] = record("csa_transfer");
+    glWidget = new GeneralLedgerWidget();  csaPages[8] = glWidget;
+
+    // ── AP ─────────────────────────────────────────────────────────────────
+    const QStringList apKeys = {"ap_rd", "ap_site", "ap_manufacturing", "ap_mines", "ap_source_material",
+                                "ap_exempted", "ap_waste", "ap_annex2_exports", "ap_plans",
+                                "ap_complementary_access"};
+    for (int i = 0; i < apKeys.size(); ++i) apPages[i] = record(apKeys[i]);
+    DeclarationCalendarWidget *calendar = new DeclarationCalendarWidget();
+    apPages[10] = calendar;
+    connect(calendar, &DeclarationCalendarWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
+
+    // ── Audit & Administration ─────────────────────────────────────────────
+    auditPage = new AuditLogWidget();
+    adminWidget = new AdminWidget();
+    backupWidget = new BackupRestoreWidget();
+    SystemSettingsWidget *settings = new SystemSettingsWidget();
+    settingsPage = settings;
+    connect(settings, &SystemSettingsWidget::settingsChanged, homeWidget, &HomeWidget::refreshData);
+
+    for (QWidget *p : sqpPages) { addPage(p); connectDataSignals(p); }
+    for (QWidget *p : csaPages) { addPage(p); connectDataSignals(p); }
+    for (QWidget *p : apPages)  { addPage(p); connectDataSignals(p); }
+    for (QWidget *p : {auditPage, static_cast<QWidget*>(adminWidget), static_cast<QWidget*>(backupWidget), settingsPage})
+        addPage(p);
+
+    connect(receiptWidget, &ReceiptWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
+    connect(receiptWidget, &ReceiptWidget::dataChanged, [this]() { glWidget->refreshData(); });
     connect(glWidget, &GeneralLedgerWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
     connect(mbrWidget, &MBRWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
-    
-    // --- SCENARIO START LOGIC ---
-    connect(trainingWidget, &TrainingWidget::scenarioStarted, [this](QString /*name*/){
-        btnQuitScenario->setVisible(true);
-        btnQuitScenario->setText("Exit Simulation");
 
-        switchView(0); 
-        
-        homeWidget->refreshData();
-        glWidget->refreshData();
-        receiptWidget->refreshTable();
-        liiWidget->loadData();
-        nliWidget->loadData();
-        mbrWidget->loadData();
-        
-        setWindowTitle("AIR - TRAINING SIMULATOR");
-        
-        // Sim Mode Styling
-        QWidget *nav = this->findChild<QWidget*>("NavContainer");
-        if(nav) {
-            nav->setStyleSheet(
-                "QWidget#NavContainer { background-color: #f8f9fa; border-bottom: 1px solid #ccc; }"
-                "QPushButton { color: white; font-weight: bold; }"
-                "QPushButton:hover { background-color: #d35400; }"
-                "QPushButton[active='true'] { background-color: #a04000; color: white; border: 1px solid white; }"
-            );
-        }
+    // ── Menus ──────────────────────────────────────────────────────────────
+    QMenu *sqpMenu = createMenu(btnSQP, "Small Quantities Protocol (SQP)");
+    const QStringList sqpLabels = {"1.1  SQP Eligibility Monitor", "1.2  Initial Report",
+                                   "1.3  Annual Inventory Change Report", "1.4  Facility Decision Notification",
+                                   "1.5  Exempted Material Register"};
+    for (int i = 0; i < 5; ++i) addMenuEntry(sqpMenu, btnSQP, sqpLabels[i], sqpPages[i]);
+
+    QMenu *csaMenu = createMenu(btnCSA, "Comprehensive Safeguards Agreement (CSA)");
+    const QStringList csaLabels = {"2.1  Facility & MBA Setup", "2.2  Design Information Questionnaire (DIQ)",
+                                   "2.3  Inventory Change Report (ICR)", "2.4  Physical Inventory Listing (PIL / LII)",
+                                   "2.5  Material Balance Report (MBR)", "2.6  Nuclear Losses & Special Reports",
+                                   "2.7  Shipper/Receiver Differences", "2.8  International Transfer Notifications",
+                                   "2.9  General Ledger (GL)"};
+    for (int i = 0; i < 9; ++i) addMenuEntry(csaMenu, btnCSA, csaLabels[i], csaPages[i]);
+
+    QMenu *apMenu = createMenu(btnAP, "Additional Protocol (AP) — Article 2 declarations");
+    const QStringList apLabels = {"3.1  Fuel-Cycle R&D", "3.2  Site Description",
+                                  "3.3  Annex I Manufacturing Activities", "3.4  Uranium & Thorium Mines and Plants",
+                                  "3.5  Source Material", "3.6  Exempted and Terminated Material",
+                                  "3.7  Intermediate and High-Level Waste", "3.8  Annex II Equipment Exports",
+                                  "3.9  Ten-Year Fuel-Cycle Plans", "3.10  Complementary Access Log",
+                                  "3.11  Declaration Calendar"};
+    for (int i = 0; i < 11; ++i) {
+        if (i == 10) apMenu->addSeparator();
+        addMenuEntry(apMenu, btnAP, apLabels[i], apPages[i]);
+    }
+
+    QMenu *adminMenu = createMenu(btnAdmin, QString());
+    addMenuEntry(adminMenu, btnAdmin, "User Management", adminWidget);
+    addMenuEntry(adminMenu, btnAdmin, "Backup / Restore", backupWidget);
+    addMenuEntry(adminMenu, btnAdmin, "System Settings", settingsPage);
+    adminMenu->addSeparator();
+    adminMenu->addAction("Show Intro Screen", [this]() {
+        QSettings settings;
+        settings.setValue("showSplash", true);
+        AIRSplashScreen splash(this);
+        splash.exec();
+        settings.setValue("showSplash", splash.shouldShowOnStartup());
     });
-} 
+
+    connect(btnHome, &QPushButton::clicked, [this]() { showPage(homeWidget, btnHome); });
+    connect(btnAudit, &QPushButton::clicked, [this]() { showPage(auditPage, btnAudit); });
+}
+
+QPushButton *MainWindow::createNavButton(const QString &text) {
+    QPushButton *btn = new QPushButton(text);
+    btn->setProperty("class", "NavButton");
+    btn->setFlat(true);
+    btn->setCursor(Qt::PointingHandCursor);
+    btn->setStyleSheet(
+        "QPushButton { padding: 8px 15px; font-weight: bold; color: #333; border: none; border-radius: 4px; }"
+        "QPushButton:hover { background-color: #e2e6ea; }"
+        "QPushButton[active='true'] { background-color: #003366; color: white; }"
+        "QPushButton::menu-indicator { subcontrol-position: right center; right: 4px; }");
+    navButtons << btn;
+    return btn;
+}
+
+QMenu *MainWindow::createMenu(QPushButton *button, const QString &heading) {
+    QMenu *menu = new QMenu(button);
+    menu->setStyleSheet(Theme::MENU_STYLE);
+    if (!heading.isEmpty()) {
+        QAction *h = menu->addAction(heading);
+        h->setEnabled(false);
+        menu->addSeparator();
+    }
+    button->setMenu(menu);
+    return menu;
+}
+
+void MainWindow::addMenuEntry(QMenu *menu, QPushButton *navButton, const QString &label, QWidget *page) {
+    menu->addAction(label, [this, page, navButton]() { showPage(page, navButton); });
+}
+
+void MainWindow::setActiveNav(QPushButton *target) {
+    for (QPushButton *b : navButtons) {
+        b->setProperty("active", b == target);
+        b->style()->unpolish(b);
+        b->style()->polish(b);
+    }
+}
+
+void MainWindow::showPage(QWidget *page, QPushButton *navButton) {
+    if (page == homeWidget) homeWidget->refreshData();
+    else if (page == csaPages[2]) { receiptWidget->refreshMBAList(); receiptWidget->refreshTable(); }
+    else if (page == csaPages[3]) { liiWidget->refreshMBAList(); liiWidget->loadData(); }
+    else if (page == csaPages[4]) { mbrWidget->refreshMBAList(); mbrWidget->loadData(); }
+    else if (page == csaPages[5]) { nliWidget->refreshMBAList(); nliWidget->loadData(); }
+    else if (page == csaPages[8]) { glWidget->refreshMBAList(); glWidget->refreshData(); }
+    stack->setCurrentWidget(page);
+    setActiveNav(navButton);
+}
 
 void MainWindow::setUserRole(const QString &role) {
     currentUserRole = role;
-    QWidget *central = centralWidget();
-    QWidget *navBox = central->findChild<QWidget*>("NavContainer");
-    if(navBox) {
-        QList<QPushButton*> btns = navBox->findChildren<QPushButton*>();
-        for(QPushButton *btn : btns) {
-            if(btn->text() == "Administration") {
-                btn->setVisible(currentUserRole == "Administrator");
-            }
-        }
-    }
+    btnAdmin->setVisible(Session::instance().isAdmin());
+    lblUser->setText(QString("Signed in as <b>%1</b> &nbsp;·&nbsp; %2%3")
+                     .arg(Session::instance().username().toHtmlEscaped(), role,
+                          Session::instance().canWrite() ? QString() : QString(" (read-only)")));
+    UiHelpers::applyRolePermissions(this);
+    showPage(homeWidget, btnHome);
 }
 
 void MainWindow::setupHeader(QVBoxLayout *layout) {
@@ -130,195 +255,89 @@ void MainWindow::setupHeader(QVBoxLayout *layout) {
     brandBox->setStyleSheet("background-color: white; border-bottom: 1px solid #ddd;");
     QHBoxLayout *brandLay = new QHBoxLayout(brandBox);
     brandLay->setContentsMargins(20, 10, 20, 10);
-    
-    // LEFT: Logo Image (Shield & Atom branding)
-    QLabel *logo = new QLabel();
-logo->setObjectName("LogoLabel");
-logo->setStyleSheet("border: none; background: transparent;");
 
-QSvgRenderer renderer(QString(":/icons/air_logo.svg"));
-if (renderer.isValid()) {
-    // Render at 2x for crisp Retina/HiDPI display on all platforms
-    qreal dpr = QApplication::primaryScreen()->devicePixelRatio();
-    int h = qRound(55 * dpr);
-    int w = qRound(h * renderer.defaultSize().width()
-                     / (double)renderer.defaultSize().height());
-    QPixmap logoPixmap(w, h);
-    logoPixmap.fill(Qt::transparent);
-    QPainter painter(&logoPixmap);
-    renderer.render(&painter);
-    painter.end();
-    logoPixmap.setDevicePixelRatio(dpr);
-    logo->setPixmap(logoPixmap);
-    logo->setFixedHeight(55);
-} else {
-    logo->setText("AIR - Atom Inventory Record");
-    logo->setStyleSheet("font-size: 20px; font-weight: bold; color: #003366; border: none;");
-}
-    
+    QLabel *logo = new QLabel();
+    logo->setObjectName("LogoLabel");
+    logo->setStyleSheet("border: none; background: transparent;");
+    QSvgRenderer renderer(QString(":/icons/air_logo.svg"));
+    if (renderer.isValid()) {
+        qreal dpr = QApplication::primaryScreen()->devicePixelRatio();
+        int h = qRound(55 * dpr);
+        int w = qRound(h * renderer.defaultSize().width() / (double)renderer.defaultSize().height());
+        QPixmap logoPixmap(w, h);
+        logoPixmap.fill(Qt::transparent);
+        QPainter painter(&logoPixmap);
+        renderer.render(&painter);
+        painter.end();
+        logoPixmap.setDevicePixelRatio(dpr);
+        logo->setPixmap(logoPixmap);
+        logo->setFixedHeight(55);
+    } else {
+        logo->setText("AIR - Atom Inventory Record");
+        logo->setStyleSheet("font-size: 20px; font-weight: bold; color: #003366; border: none;");
+    }
     brandLay->addWidget(logo);
     brandLay->addStretch();
 
-    // LOGOUT
-    btnLogout = new QPushButton("Logout");
+    lblUser = new QLabel;
+    lblUser->setStyleSheet("color: #003366; border: none; margin-right: 12px;");
+    brandLay->addWidget(lblUser);
+
+    QPushButton *btnPassword = new QPushButton("Change Password");
+    btnPassword->setCursor(Qt::PointingHandCursor);
+    btnPassword->setStyleSheet("background-color: transparent; color: #0056b3; font-weight: bold; border: none; margin-right: 12px;");
+    connect(btnPassword, &QPushButton::clicked, this, &MainWindow::changePassword);
+    brandLay->addWidget(btnPassword);
+
+    QPushButton *btnLogout = new QPushButton("Logout");
     btnLogout->setCursor(Qt::PointingHandCursor);
     btnLogout->setStyleSheet("background-color: transparent; color: #c0392b; font-weight: bold; border: none;");
     connect(btnLogout, &QPushButton::clicked, this, &MainWindow::logout);
     brandLay->addWidget(btnLogout);
-    
+
     // --- 2. NAVIGATION BAR ---
-    QWidget *navBox = new QWidget();
+    navBox = new QWidget();
     navBox->setObjectName("NavContainer");
     navBox->setStyleSheet("background-color: #f8f9fa; border-bottom: 1px solid #ccc;");
     QHBoxLayout *navLay = new QHBoxLayout(navBox);
-    navLay->setContentsMargins(20, 5, 20, 5); 
-    navLay->setSpacing(0); 
+    navLay->setContentsMargins(20, 5, 20, 5);
+    navLay->setSpacing(0);
 
-    // Helper to Create Standard Nav Buttons
-    auto createNavBtn = [this](QString text, bool active = false) -> QPushButton* {
-        QPushButton *btn = new QPushButton(text);
-        btn->setProperty("class", "NavButton");
-        btn->setFlat(true);
-        btn->setCursor(Qt::PointingHandCursor);
-        btn->setStyleSheet(
-            "QPushButton { padding: 8px 15px; font-weight: bold; color: #333; border: none; border-radius: 4px; }"
-            "QPushButton:hover { background-color: #e2e6ea; }"
-            "QPushButton[active='true'] { background-color: #003366; color: white; }"
-        );
-        if(active) btn->setProperty("active", true);
-        return btn;
-    };
+    btnHome = createNavButton("Home");
+    btnSQP = createNavButton("SQP");
+    btnSQP->setToolTip("Small Quantities Protocol");
+    btnCSA = createNavButton("CSA");
+    btnCSA->setToolTip("Comprehensive Safeguards Agreement (INFCIRC/153)");
+    btnAP = createNavButton("AP");
+    btnAP->setToolTip("Additional Protocol (INFCIRC/540)");
+    btnAudit = createNavButton("Audit Trail");
+    btnAdmin = createNavButton("Administration");
 
-    // Helper to Update Active State
-    auto updateActiveBtn = [navBox, this](QPushButton *target){
-        QList<QPushButton*> all = navBox->findChildren<QPushButton*>();
-        for(QPushButton *b : all) {
-            if(b == btnQuitScenario) continue; 
-            b->setProperty("active", (b == target));
-            b->style()->unpolish(b); b->style()->polish(b);
-        }
-    };
-
-    // 1. HOME (Far Left)
-    QPushButton *btnHome = createNavBtn("Home", true);
-    connect(btnHome, &QPushButton::clicked, [this, btnHome, updateActiveBtn](){ 
-        switchView(0);
-        updateActiveBtn(btnHome);
-    });
     navLay->addWidget(btnHome);
-
-    // --- SPACER 1 ---
     navLay->addStretch();
-
-    // 2. OPERATIONS (Middle-Left)
-    QPushButton *btnOps = createNavBtn("Operations");
-    QMenu *opsMenu = new QMenu(btnOps);
-    
-    opsMenu->addAction("Material Balance Report (MBR)", [this, btnOps, updateActiveBtn](){ switchView(8); updateActiveBtn(btnOps); });
-    opsMenu->addAction("Inventory Change Report (ICR)", [this, btnOps, updateActiveBtn](){ switchView(1); receiptWidget->refreshTable(); updateActiveBtn(btnOps); });
-    opsMenu->addAction("List of Inventory Items (LII)", [this, btnOps, updateActiveBtn](){ switchView(5); updateActiveBtn(btnOps); });
-    opsMenu->addAction("Nuclear Loss Items (NLI)", [this, btnOps, updateActiveBtn](){ switchView(6); updateActiveBtn(btnOps); });
-    opsMenu->addAction("General Ledger (GL)", [this, btnOps, updateActiveBtn](){ switchView(2); glWidget->refreshData(); updateActiveBtn(btnOps); });
-    
-    btnOps->setMenu(opsMenu);
-    opsMenu->setStyleSheet("QMenu { background-color: #003366; color: white; } QMenu::item { padding: 8px 20px; } QMenu::item:selected { background-color: #002244; }");
-    navLay->addWidget(btnOps);
-
-    // --- SPACER 2 ---
+    navLay->addWidget(btnSQP);
     navLay->addStretch();
-
-    // 3. TRAINING SIMULATOR (Middle-Right)
-    QPushButton *btnTrain = createNavBtn("Training Simulator");
-    connect(btnTrain, &QPushButton::clicked, [this, btnTrain, updateActiveBtn](){
-        switchView(7);
-        updateActiveBtn(btnTrain);
-    });
-    navLay->addWidget(btnTrain);
-
-    // --- SPACER 3 ---
+    navLay->addWidget(btnCSA);
     navLay->addStretch();
-
-    // 4. ADMINISTRATION (Far Right)
-    QPushButton *btnAdmin = createNavBtn("Administration");
-    QMenu *adminMenu = new QMenu(btnAdmin);
-    adminMenu->addAction("User Management", [this, btnAdmin, updateActiveBtn](){ switchView(3); updateActiveBtn(btnAdmin); });
-    adminMenu->addAction("Backup / Restore", [this, btnAdmin, updateActiveBtn](){ switchView(4); updateActiveBtn(btnAdmin); });
-    btnAdmin->setMenu(adminMenu);
-    adminMenu->setStyleSheet("QMenu { background-color: #003366; color: white; } QMenu::item { padding: 8px 20px; } QMenu::item:selected { background-color: #002244; }");
+    navLay->addWidget(btnAP);
+    navLay->addStretch();
+    navLay->addWidget(btnAudit);
+    navLay->addStretch();
     navLay->addWidget(btnAdmin);
-    
-    adminMenu->addAction("Show Intro Screen", [this](){
-    // Re-enable splash for next startup before showing it
-    QSettings settings;
-    settings.setValue("showSplash", true);
-
-    AIRSplashScreen splash;
-    splash.exec();
-
-    // After dialog closes, save whatever the checkbox says
-    settings.setValue("showSplash", splash.shouldShowOnStartup());
-});
-
-    // 5. QUIT SCENARIO BUTTON (Hidden by default)
-    btnQuitScenario = new QPushButton("Exit Simulation");
-    btnQuitScenario->setVisible(false); 
-    btnQuitScenario->setCursor(Qt::PointingHandCursor);
-    btnQuitScenario->setStyleSheet("background-color: #c0392b; color: white; font-weight: bold; border-radius: 4px; padding: 5px 15px; margin-left: 10px;");
-    connect(btnQuitScenario, &QPushButton::clicked, this, &MainWindow::quitScenario);
-    navLay->addWidget(btnQuitScenario); 
 
     layout->addWidget(brandBox);
     layout->addWidget(navBox);
 }
 
-void MainWindow::switchView(int index) {
-    stack->setCurrentIndex(index);
-}
-
-void MainWindow::quitScenario() {
-    QMessageBox::StandardButton reply;
-    reply = QMessageBox::question(this, "Exit Simulation", 
-                                  "Are you sure you want to quit the training scenario?\nUnsaved progress in the scenario will be lost.",
-                                  QMessageBox::Yes|QMessageBox::No);
-    
-    if (reply == QMessageBox::Yes) {
-        DatabaseManager::instance().resetToRealDatabase();
-
-        setWindowTitle("AIR - Atom Inventory Record");
-        btnQuitScenario->setVisible(false);
-        
-        QWidget *nav = this->findChild<QWidget*>("NavContainer");
-        if(nav) {
-            nav->setStyleSheet(
-                "QWidget#NavContainer { background-color: #f8f9fa; border-bottom: 1px solid #ccc; }"
-                "QPushButton { color: #333; font-weight: bold; border: none; border-radius: 4px; padding: 8px 15px; }"
-                "QPushButton:hover { background-color: #e2e6ea; }"
-                "QPushButton[active='true'] { background-color: #003366; color: white; }"
-            );
-        }
-
-        homeWidget->refreshData();
-        glWidget->refreshData();
-        receiptWidget->refreshTable();
-        liiWidget->loadData();
-        nliWidget->loadData();
-        mbrWidget->loadData();
-        
-        switchView(0);
-        
-        QMessageBox::information(this, "Standard Mode", "Operational data restored.");
-    }
+void MainWindow::changePassword() {
+    ChangePasswordDialog dlg(false, this);
+    dlg.exec();
 }
 
 void MainWindow::logout() {
-    QMessageBox::StandardButton reply;
-    reply = QMessageBox::question(this, "Logout", "Are you sure you want to logout?",
-                                  QMessageBox::Yes|QMessageBox::No);
-    
-    if (reply == QMessageBox::Yes) {
-        if(btnQuitScenario->isVisible()) {
-            DatabaseManager::instance().resetToRealDatabase();
-        }
+    if (QMessageBox::question(this, "Logout", "Are you sure you want to logout?",
+                              QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
+        DatabaseManager::instance().logAudit("LOGOUT", "Security");
         this->hide();
         emit logoutRequested();
     }

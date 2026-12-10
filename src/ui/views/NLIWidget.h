@@ -18,6 +18,7 @@ class NLIWidget : public QWidget {
 public:
     explicit NLIWidget(QWidget *parent = nullptr);
     void loadData();
+    void refreshMBAList();
 private slots:
     void addEntry();
     void exportPDF();

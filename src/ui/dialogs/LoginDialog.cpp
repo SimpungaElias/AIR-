@@ -1,13 +1,24 @@
 #include "LoginDialog.h"
-// Ensure this path matches your project structure. 
-// If you merged logic into the main DB manager, change to "DatabaseManager.h"
-#include "../../db/UserDatabaseManager.h" 
+#include "../../db/UserDatabaseManager.h"
+#include "../../db/DatabaseManager.h"
+#include "../../core/Session.h"
+#include <QDateTime>
+#include <QHash>
 
 #include <QVBoxLayout>
 #include <QGridLayout>
 #include <QRandomGenerator>
 #include <QApplication>
 #include <QStyle>
+
+namespace {
+// Per-username failure tracking for the lifetime of the application:
+// 5 consecutive failures lock the account for 5 minutes.
+struct LockState { int failures = 0; QDateTime lockedUntil; };
+QHash<QString, LockState> &lockStates() { static QHash<QString, LockState> h; return h; }
+const int kMaxFailures = 5;
+const int kLockSeconds = 5 * 60;
+}
 
 LoginDialog::LoginDialog(QWidget *parent) : QDialog(parent), failedAttempts(0) {
     setWindowTitle("AIR - System Login");
@@ -124,13 +135,38 @@ void LoginDialog::attemptLogin() {
         }
     }
 
-    // 2. Authentication Check
-    // Ensure UserDatabaseManager exists, or change to DatabaseManager::instance()
-    if(UserDatabaseManager::instance().authenticateUser(txtUser->text(), txtPass->text(), userRole, assignedMBAs)) {
-        accept(); // Closes dialog with QDialog::Accepted
+    // 2. Account lockout check
+    const QString name = txtUser->text().trimmed();
+    LockState &lock = lockStates()[name.toLower()];
+    if (lock.lockedUntil.isValid() && QDateTime::currentDateTime() < lock.lockedUntil) {
+        const qint64 secs = QDateTime::currentDateTime().secsTo(lock.lockedUntil);
+        lblError->setText(QString("Account temporarily locked after %1 failed attempts. Try again in %2 min %3 s.")
+                          .arg(kMaxFailures).arg(secs / 60).arg(secs % 60));
+        txtPass->clear();
+        return;
+    }
+
+    // 3. Authentication
+    if (UserDatabaseManager::instance().authenticateUser(name, txtPass->text(), userId, userRole, assignedMBAs)) {
+        lock = LockState();
+        username = name;
+        Session::instance().begin(userId, username, userRole, assignedMBAs);
+        DatabaseManager::instance().logAudit("LOGIN", "Security", "Successful sign-in");
+        accept();
     } else {
         failedAttempts++;
-        lblError->setText("Invalid Username or Password.");
+        lock.failures++;
+        DatabaseManager::instance().logAudit("LOGIN FAILED", "Security",
+                                             QString("Username '%1' (attempt %2)").arg(name).arg(lock.failures));
+        if (lock.failures >= kMaxFailures) {
+            lock.lockedUntil = QDateTime::currentDateTime().addSecs(kLockSeconds);
+            lock.failures = 0;
+            DatabaseManager::instance().logAudit("ACCOUNT LOCKED", "Security",
+                                                 QString("Username '%1' locked for 5 minutes").arg(name));
+            lblError->setText("Too many failed attempts. The account is locked for 5 minutes.");
+        } else {
+            lblError->setText("Invalid Username or Password.");
+        }
         txtPass->clear();
         
         // Trigger Robot Protection if needed
@@ -138,7 +174,8 @@ void LoginDialog::attemptLogin() {
             if (!captchaContainer->isVisible()) {
                 captchaContainer->setVisible(true);
                 generateCaptcha();
-                lblError->setText("Security check required due to multiple failed attempts.");
+                if (lock.failures != 0)
+                    lblError->setText("Security check required due to multiple failed attempts.");
                 
                 // Smoothly adjust size to fit captcha
                 adjustSize(); 

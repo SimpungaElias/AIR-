@@ -19,7 +19,7 @@ class ReceiptWidget : public QWidget {
 public:
     explicit ReceiptWidget(QWidget *parent = nullptr);
     void refreshTable();
-    void refreshMBAList() {}   // kept for MainWindow compatibility
+    void refreshMBAList();
 
 signals:
     void dataChanged();

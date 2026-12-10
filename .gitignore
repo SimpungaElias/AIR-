@@ -19,3 +19,18 @@ Thumbs.db
 # Database (Users must start fresh)
 air_inventory.db
 /tmp/*.sqlite
+
+# qmake / moc / rcc output
+moc_*.cpp
+moc_*.h
+moc_predefs.h
+qrc_*.cpp
+ui_*.h
+.qmake.stash
+/bin/
+/AIR
+
+# Local databases, backups and exported reports
+*.db
+*.db.old
+/*_Report.pdf

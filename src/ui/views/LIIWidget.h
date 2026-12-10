@@ -18,6 +18,7 @@ class LIIWidget : public QWidget {
 public:
     explicit LIIWidget(QWidget *parent = nullptr);
     void loadData();
+    void refreshMBAList();
 private slots:
     void addItem();
     void exportPDF();
@@ -34,6 +35,7 @@ private:
     QDateEdit    *dateReport;
     QSpinBox     *spinReportNo;   // number only
     QComboBox    *comboKMP;
+    QComboBox    *comboElement;
     QLineEdit    *txtPosition;
     QLineEdit    *txtBatch;
     QLineEdit    *txtMaterialCode;

@@ -139,7 +139,7 @@ static void openDocument(const QString &resourcePath,
 AIRSplashScreen::AIRSplashScreen(QWidget *parent) : QDialog(parent) {
     setWindowTitle("AIR — Atom Inventory Record");
     setModal(true);
-    setFixedSize(680, 520);
+    setFixedSize(680, 600);
     setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
 
     setStyleSheet("QDialog { background-color: white; }"
@@ -207,7 +207,7 @@ if (splashRenderer.isValid()) {
     lay->addSpacing(20);
 
     // Tagline
-    QLabel *tagline = new QLabel("EDUCATIONAL NUCLEAR MATERIAL\nACCOUNTING AND CONTROL SYSTEM");
+    QLabel *tagline = new QLabel("NUCLEAR MATERIAL ACCOUNTING\nAND CONTROL SYSTEM");
     tagline->setAlignment(Qt::AlignCenter);
     tagline->setStyleSheet("color: #003366; font-size: 11pt; font-weight: bold; letter-spacing: 1px;");
     lay->addWidget(tagline);
@@ -303,11 +303,13 @@ void AIRSplashScreen::buildPage1_Enter() {
 
     QLabel *desc = new QLabel(
         "AIR is a secure, air-gapped Nuclear Material Accountancy\n"
-        "and Control system designed to support IAEA Safeguards\n"
-        "reporting requirements.\n\n"
-        "This system generates ICR, LII, NLI, MBR, and General\n"
-        "Ledger reports in compliance with INFCIRC/153 and\n"
-        "Subsidiary Arrangements (IAEA Code 10)."
+        "and Control system for meeting a State's IAEA safeguards\n"
+        "obligations.\n\n"
+        "It covers the operations required under the Small\n"
+        "Quantities Protocol (SQP), the Comprehensive Safeguards\n"
+        "Agreement (INFCIRC/153) and the Additional Protocol\n"
+        "(INFCIRC/540), with role-based access for Admins,\n"
+        "Operators and Inspectors."
     );
     desc->setAlignment(Qt::AlignCenter);
     desc->setWordWrap(true);
@@ -426,11 +428,25 @@ void AIRSplashScreen::buildPage2_Resources() {
             "Code-10.pdf",
             "https://www.iaea.org/safeguards/safeguards-legal-framework/subsidiary-arrangements"
         },
+        {
+            "INFCIRC/540 — Model Additional Protocol",
+            "Article 2 declarations and complementary access",
+            ":/docs/INFCIRC540.pdf",
+            "INFCIRC540.pdf",
+            "https://www.iaea.org/sites/default/files/infcirc540c.pdf"
+        },
+        {
+            "Small Quantities Protocol — GOV/INF/276/Mod.1",
+            "Standardized text of the modified SQP",
+            ":/docs/SQP-GOV-INF-276-Mod1.pdf",
+            "SQP-GOV-INF-276-Mod1.pdf",
+            "https://www.iaea.org/topics/safeguards-legal-framework"
+        },
     };
 
     for (const Doc &doc : docs) {
         QWidget *row = new QWidget;
-        row->setFixedHeight(76);
+        row->setFixedHeight(64);
         row->setStyleSheet(
             "QWidget {"
             "  background-color: #f9f9f9;"
@@ -488,7 +504,7 @@ void AIRSplashScreen::buildPage2_Resources() {
         rowLay->addWidget(btnOpen, 0, Qt::AlignVCenter);
 
         lay->addWidget(row);
-        lay->addSpacing(10);
+        lay->addSpacing(6);
     }
 
     lay->addStretch();

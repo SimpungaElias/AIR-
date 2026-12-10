@@ -1,5 +1,6 @@
 #include "ReceiptWidget.h"
-#include "PinDialog.h"
+#include "../dialogs/ReauthDialog.h"
+#include "../UiHelpers.h"
 #include "../../db/DatabaseManager.h"
 #include "../../utils/ReportGenerator.h"
 #include <QVBoxLayout>
@@ -81,31 +82,6 @@ static const QString BTN_DANGER =
 // ──────────────────────────────────────────────────────────────────────────
 
 
-static const QList<QPair<QString,QString>> COUNTRY_LIST = {
-    {"AF","Afghanistan"},{"AL","Albania"},{"DZ","Algeria"},{"AR","Argentina"},
-    {"AM","Armenia"},{"AU","Australia"},{"AT","Austria"},{"AZ","Azerbaijan"},
-    {"BD","Bangladesh"},{"BY","Belarus"},{"BE","Belgium"},{"BR","Brazil"},
-    {"BG","Bulgaria"},{"CM","Cameroon"},{"CA","Canada"},{"CL","Chile"},
-    {"CN","China"},{"CO","Colombia"},{"HR","Croatia"},{"CU","Cuba"},
-    {"CZ","Czech Republic"},{"DK","Denmark"},{"EC","Ecuador"},{"EG","Egypt"},
-    {"ET","Ethiopia"},{"FI","Finland"},{"FR","France"},{"GE","Georgia"},
-    {"DE","Germany"},{"GH","Ghana"},{"GR","Greece"},{"HU","Hungary"},
-    {"IN","India"},{"ID","Indonesia"},{"IR","Iran"},{"IQ","Iraq"},
-    {"IE","Ireland"},{"IL","Israel"},{"IT","Italy"},{"JP","Japan"},
-    {"JO","Jordan"},{"KZ","Kazakhstan"},{"KE","Kenya"},{"KR","Republic of Korea"},
-    {"KW","Kuwait"},{"KG","Kyrgyzstan"},{"LA","Laos"},{"LB","Lebanon"},
-    {"LY","Libya"},{"LT","Lithuania"},{"MX","Mexico"},{"MA","Morocco"},
-    {"MM","Myanmar"},{"NL","Netherlands"},{"NZ","New Zealand"},{"NG","Nigeria"},
-    {"NO","Norway"},{"PK","Pakistan"},{"PE","Peru"},{"PH","Philippines"},
-    {"PL","Poland"},{"PT","Portugal"},{"QA","Qatar"},{"RO","Romania"},
-    {"RU","Russia"}, {"RW","Rwanda"},{"SA","Saudi Arabia"},{"SN","Senegal"},{"RS","Serbia"},
-    {"SK","Slovakia"},{"SI","Slovenia"},{"ZA","South Africa"},{"ES","Spain"},
-    {"LK","Sri Lanka"},{"SD","Sudan"},{"SE","Sweden"},{"CH","Switzerland"},
-    {"SY","Syria"},{"TW","Taiwan"},{"TJ","Tajikistan"},{"TH","Thailand"},
-    {"TN","Tunisia"},{"TR","Turkey"},{"TM","Turkmenistan"},{"UA","Ukraine"},
-    {"AE","United Arab Emirates"},{"GB","United Kingdom"},{"US","United States"},
-    {"UZ","Uzbekistan"},{"VE","Venezuela"},{"VN","Vietnam"},{"YE","Yemen"},{"ZW","Zimbabwe"},
-};
 ReceiptWidget::ReceiptWidget(QWidget *parent) : QWidget(parent) {
     setupUI();
     refreshTable();
@@ -116,7 +92,7 @@ void ReceiptWidget::setupUI() {
     mainLayout->setContentsMargins(15, 15, 15, 15);
     mainLayout->setSpacing(12);
 
-    QLabel *title = new QLabel("<h2>Inventory Change Report (ICR) - Operations</h2>");
+    QLabel *title = new QLabel("<h2>2.3 &nbsp;Inventory Change Report (ICR)</h2>");
     title->setStyleSheet("color: #003366;");
     mainLayout->addWidget(title);
 
@@ -137,12 +113,7 @@ void ReceiptWidget::setupReportHeader(QVBoxLayout *layout) {
     // Row 0: Country (searchable IAEA list) | Report Date
     grid->addWidget(new QLabel("Country:"), 0, 0);
     comboCountry = new QComboBox();
-    comboCountry->setEditable(true);
-    comboCountry->setInsertPolicy(QComboBox::NoInsert);
-    comboCountry->completer()->setCompletionMode(QCompleter::PopupCompletion);
-    comboCountry->completer()->setFilterMode(Qt::MatchContains);
-    for (auto &p : COUNTRY_LIST) comboCountry->addItem(p.first + " — " + p.second, p.first);
-    comboCountry->setCurrentIndex(comboCountry->findData("AT"));
+    Theme::populateCountryCombo(comboCountry);
     grid->addWidget(comboCountry, 0, 1);
 
     grid->addWidget(new QLabel("Report Date:"), 0, 2);
@@ -153,8 +124,8 @@ void ReceiptWidget::setupReportHeader(QVBoxLayout *layout) {
     // Row 1: Facility (editable+placeholder) | Report No (spinbox)
     grid->addWidget(new QLabel("Facility:"), 1, 0);
     txtFacility = new QLineEdit();
-    txtFacility->setPlaceholderText("e.g. Compton Research Reactor");
-    txtFacility->setText("Compton Research Reactor");
+    txtFacility->setPlaceholderText("Facility name");
+    txtFacility->setText(Theme::defaultFacility());
     grid->addWidget(txtFacility, 1, 1);
 
     grid->addWidget(new QLabel("Report No:"), 1, 2);
@@ -166,15 +137,15 @@ void ReceiptWidget::setupReportHeader(QVBoxLayout *layout) {
     QHBoxLayout *mbaLay = new QHBoxLayout; mbaLay->setSpacing(6);
     comboMBA = new QComboBox(); comboMBA->setEditable(true);
     comboMBA->setInsertPolicy(QComboBox::NoInsert);
-    comboMBA->addItems({"CRRF","EULE","EXT","DKNZ"});
-    QSettings icrS; for (const QString &m : icrS.value("ICR/savedMBAs").toStringList())
-        if (comboMBA->findText(m) < 0) comboMBA->addItem(m);
+    UiHelpers::fillMbaCombo(comboMBA, "ICR/savedMBAs");
     QPushButton *btnSaveMBA = new QPushButton("Save MBA");
     btnSaveMBA->setStyleSheet(
         "QPushButton { background-color:#ecf0f1; color:#003366; font-weight:bold;"
         "  padding:6px 10px; border-radius:4px; border:1px solid #003366; font-size:9pt; }"
         "QPushButton:hover { background-color:#003366; color:white; }");
     btnSaveMBA->setFixedHeight(30); btnSaveMBA->setCursor(Qt::PointingHandCursor);
+    btnSaveMBA->setProperty(Theme::WRITE_PROPERTY, true);
+    btnSaveMBA->setToolTip("Keep this MBA code in the list on this computer.\nRegister MBAs permanently in CSA → 2.1 Facility & MBA Setup.");
     connect(btnSaveMBA, &QPushButton::clicked, [this](){
         QString t = comboMBA->currentText().trimmed(); if (t.isEmpty()) return;
         if (comboMBA->findText(t) < 0) {
@@ -199,8 +170,9 @@ void ReceiptWidget::setupReportHeader(QVBoxLayout *layout) {
 }
 
 void ReceiptWidget::setupInputForm(QVBoxLayout *layout) {
-    QGroupBox *grp = new QGroupBox("Add Receipt Transaction");
+    QGroupBox *grp = new QGroupBox("Add Inventory Change");
     grp->setStyleSheet(GB_STYLE);
+    grp->setProperty(Theme::ENTRY_FORM_PROPERTY, true);
 
     QGridLayout *grid = new QGridLayout(grp);
     grid->setHorizontalSpacing(12);
@@ -213,17 +185,18 @@ void ReceiptWidget::setupInputForm(QVBoxLayout *layout) {
     txtBatch->setPlaceholderText("e.g. CRR01");
     grid->addWidget(txtBatch, 0, 1);
 
-    QStringList mbaList = {"CRRF", "EULE", "EXT", "DKNZ"};
-
-    grid->addWidget(new QLabel("Recv. MBA:"), 0, 2);
+    grid->addWidget(new QLabel("To MBA:"), 0, 2);
     comboMbaTo = new QComboBox;
-    comboMbaTo->addItems(mbaList);
+    comboMbaTo->setEditable(true);
+    comboMbaTo->setInsertPolicy(QComboBox::NoInsert);
+    UiHelpers::fillMbaCombo(comboMbaTo, "ICR/savedMBAs", {"EXT (External)"});
     grid->addWidget(comboMbaTo, 0, 3);
 
     grid->addWidget(new QLabel("From MBA:"), 0, 4);
     comboMbaFrom = new QComboBox;
-    comboMbaFrom->addItems(mbaList);
-    comboMbaFrom->addItem("EXT (External)");
+    comboMbaFrom->setEditable(true);
+    comboMbaFrom->setInsertPolicy(QComboBox::NoInsert);
+    UiHelpers::fillMbaCombo(comboMbaFrom, "ICR/savedMBAs", {"EXT (External)"});
     grid->addWidget(comboMbaFrom, 0, 5);
 
     // Row 1: IC Code | Items | Date
@@ -236,13 +209,14 @@ void ReceiptWidget::setupInputForm(QVBoxLayout *layout) {
         "SF (Shipment Foreign)", "SD (Shipment Domestic)",
         "LN (Nuclear Loss)", "EU (Exemption, use)",
         "EQ (Exemption, quantity)", "TU (Termination)",
-        "LA (Accidental Loss)", "GA (Accidental Gain)"
+        "LA (Accidental Loss)", "GA (Accidental Gain)",
+        "LD (Measured Discard)", "TW (Termination, waste)"
     });
     grid->addWidget(comboCode, 1, 1);
 
     grid->addWidget(new QLabel("No. of Items:"), 1, 2);
     spinItems = new QSpinBox;
-    spinItems->setRange(1, 1000);
+    spinItems->setRange(1, 100000);
     grid->addWidget(spinItems, 1, 3);
 
     grid->addWidget(new QLabel("Date (YYYY-MM-DD):"), 1, 4);
@@ -284,6 +258,7 @@ void ReceiptWidget::setupInputForm(QVBoxLayout *layout) {
 
     QPushButton *btnSave = new QPushButton("Add Entry");
     btnSave->setStyleSheet(BTN_PRIMARY);
+    btnSave->setProperty(Theme::WRITE_PROPERTY, true);
     btnSave->setMinimumHeight(32);
     connect(btnSave, &QPushButton::clicked, this, &ReceiptWidget::saveReceipt);
 
@@ -294,6 +269,7 @@ void ReceiptWidget::setupInputForm(QVBoxLayout *layout) {
 
     QPushButton *btnDelete = new QPushButton("Delete Selected");
     btnDelete->setStyleSheet(BTN_DANGER);
+    btnDelete->setProperty(Theme::WRITE_PROPERTY, true);
     btnDelete->setMinimumHeight(32);
     connect(btnDelete, &QPushButton::clicked, this, &ReceiptWidget::deleteSelected);
 
@@ -307,7 +283,7 @@ void ReceiptWidget::setupInputForm(QVBoxLayout *layout) {
 }
 
 void ReceiptWidget::setupTable(QVBoxLayout *layout) {
-    QLabel *tableTitle = new QLabel("<b>Recent Receipts (ICD Format)</b>");
+    QLabel *tableTitle = new QLabel("<b>Inventory Changes (ICD Format)</b>");
     tableTitle->setStyleSheet("color: #003366; font-size: 10pt; margin-top: 4px;");
     layout->addWidget(tableTitle);
 
@@ -360,7 +336,7 @@ void ReceiptWidget::saveReceipt() {
     data["batch_number"]  = txtBatch->text();
     data["to_mba"]        = comboMbaTo->currentText();
     data["from_mba"]      = comboMbaFrom->currentText();
-    data["receipt_code"]  = comboCode->currentText().left(2);
+    data["change_code"]   = comboCode->currentText().left(2);
     data["count"]         = spinItems->value();
     data["date"]          = dateEdit->date().toString("yyyy-MM-dd");
     data["element"]       = comboElement->currentText();
@@ -372,15 +348,15 @@ void ReceiptWidget::saveReceipt() {
     data["unit"]          = "g";
     data["manufacturer"]  = data["from_mba"];
 
-    if (DatabaseManager::instance().registerReceipt(data)) {
-        QMessageBox::information(this, "Success", "Receipt registered successfully.");
+    if (DatabaseManager::instance().registerInventoryChange(data)) {
+        QMessageBox::information(this, "Success", "Inventory change recorded successfully.");
         txtBatch->clear();
         spinWeightU->setValue(0);
         spinWeightU235->setValue(0);
         refreshTable();
         emit dataChanged();
     } else {
-        QMessageBox::critical(this, "Error", "Failed to register receipt. Batch ID might exist.");
+        QMessageBox::critical(this, "Error", "Failed to record the inventory change.");
     }
 }
 
@@ -391,24 +367,18 @@ void ReceiptWidget::deleteSelected() {
         return;
     }
 
-    if (DatabaseManager::instance().currentDatabaseName().contains("AIR_Training")) {
-        PinDialog authDialog(this);
-        if (authDialog.exec() != QDialog::Accepted) {
-            qDebug() << "Zero Trust Policy: Deletion blocked.";
-            return;
-        }
-    }
-
     int id = table->item(row, 0)->data(Qt::UserRole).toInt();
 
     if (QMessageBox::question(this, "Confirm",
-            "Delete this receipt entry?\nThis will remove it from the database.",
+            "Delete this inventory change?\nThe deletion is recorded in the audit trail.",
             QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
-        if (DatabaseManager::instance().deleteReceipt(id)) {
+        if (!ReauthDialog::confirm(this, "Delete inventory change (ICR line " + table->item(row, 0)->text() + ")"))
+            return;
+        if (DatabaseManager::instance().deleteInventoryChange(id)) {
             refreshTable();
             emit dataChanged();
         } else {
-            QMessageBox::critical(this, "Error", "Failed to delete receipt from database.");
+            QMessageBox::critical(this, "Error", "Failed to delete the inventory change.");
         }
     }
 }
@@ -416,7 +386,7 @@ void ReceiptWidget::deleteSelected() {
 void ReceiptWidget::refreshTable() {
     table->setRowCount(0);
 
-    QSqlQuery query = DatabaseManager::instance().getReceipts();
+    QSqlQuery query = DatabaseManager::instance().getInventoryChanges();
 
     int line = 1;
     while (query.next()) {
@@ -429,7 +399,8 @@ void ReceiptWidget::refreshTable() {
         int    items  = query.value("items_count").toInt();
         QString rawEl = query.value("element").toString();
         QString elCode = rawEl.left(1);
-        double wElem  = query.value("increase_u").toDouble();
+        double wInc   = query.value("increase_u").toDouble();
+        double wElem  = wInc > 0 ? wInc : query.value("decrease_u").toDouble();
         double wIso   = query.value("weight_u235").toDouble();
 
         QTableWidgetItem *itemLine = new QTableWidgetItem(QString::number(line++));
@@ -459,16 +430,8 @@ void ReceiptWidget::refreshTable() {
 }
 
 void ReceiptWidget::exportPDF() {
-    if (DatabaseManager::instance().currentDatabaseName().contains("AIR_Training")) {
-        PinDialog authDialog(this);
-        if (authDialog.exec() != QDialog::Accepted) {
-            qDebug() << "Zero Trust Policy: Export blocked.";
-            return;
-        }
-    }
-
     QString fileName = QFileDialog::getSaveFileName(
-        this, "Save Receipt Report", "ICR_Full_Report.pdf", "PDF Files (*.pdf)");
+        this, "Save Inventory Change Report", "ICR_Report.pdf", "PDF Files (*.pdf)");
     if (fileName.isEmpty()) return;
 
     QMap<QString, QString> headerData;
@@ -482,25 +445,18 @@ void ReceiptWidget::exportPDF() {
     headerData["shipper"]  = txtShipper->text();
     headerData["receiver"] = txtReceiver->text();
 
-    QString connectionName = DatabaseManager::instance().currentDatabaseName().isEmpty()
-                             ? "qt_sql_default_connection"
-                             : "air_connection";
-
-    QSqlDatabase db = QSqlDatabase::database(connectionName);
-    QSqlQuery query(db);
-
-    query.prepare(
-        "SELECT h.record_date, h.change_type, h.items_count, b.batch_number, "
-        "b.physical_form, b.element, h.increase_u, b.weight_u235, h.decrease_u, h.description "
-        "FROM history h JOIN batches b ON h.batch_id = b.id "
-        "WHERE h.change_type IN ('RD', 'RF', 'RN') "
-        "ORDER BY h.id ASC"
-    );
-    query.exec();
+    QSqlQuery query = DatabaseManager::instance().getInventoryChanges();
 
     if (ReportGenerator::generateICR_PDF(fileName, headerData, query)) {
-        QMessageBox::information(this, "Success", "Full Receipt Report generated successfully.");
+        DatabaseManager::instance().logAudit("EXPORT", "ICR", "Inventory Change Report PDF");
+        QMessageBox::information(this, "Success", "Inventory Change Report generated successfully.");
     } else {
         QMessageBox::critical(this, "Error", "Failed to generate PDF.");
     }
+}
+
+void ReceiptWidget::refreshMBAList() {
+    UiHelpers::fillMbaCombo(comboMBA, "ICR/savedMBAs");
+    UiHelpers::fillMbaCombo(comboMbaTo, "ICR/savedMBAs", {"EXT (External)"});
+    UiHelpers::fillMbaCombo(comboMbaFrom, "ICR/savedMBAs", {"EXT (External)"});
 }
