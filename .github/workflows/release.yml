@@ -1,4 +1,4 @@
-name: Publish Release
+name: Publish AIR NMAC System Release
 
 on:
   push:
@@ -13,6 +13,7 @@ jobs:
     name: Build on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-22.04, windows-latest, macos-latest]
 
@@ -40,7 +41,7 @@ jobs:
         chmod +x linuxdeployqt.AppImage
         mkdir -p AppDir/usr/bin
         cp bin/AIR AppDir/usr/bin/
-        echo -e "[Desktop Entry]\nName=AIR\nExec=AIR\nIcon=air\nType=Application\nCategories=Utility;" > AppDir/AIR.desktop
+        echo -e "[Desktop Entry]\nName=AIR NMAC System\nExec=AIR\nIcon=air\nType=Application\nCategories=Utility;" > AppDir/AIR.desktop
         cp icons/air.png AppDir/
         export VERSION=${GITHUB_REF_NAME}
         ./linuxdeployqt.AppImage AppDir/usr/bin/AIR -unsupported-allow-new-glibc -appimage
@@ -101,7 +102,7 @@ jobs:
     - name: Create Release
       uses: softprops/action-gh-release@v2
       with:
-        name: "AIR ${{ github.ref_name }}"
+        name: "AIR NMAC System ${{ github.ref_name }}"
         tag_name: ${{ github.ref_name }}
         files: |
           release-assets/AIR-Linux.AppImage

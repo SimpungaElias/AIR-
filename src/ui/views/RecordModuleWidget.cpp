@@ -590,7 +590,9 @@ void RecordModuleWidget::exportCSV() {
     }
     auto esc = [](QString s) { s.replace('"', "\"\""); return '"' + s + '"'; };
     QTextStream out(&file);
-    out.setCodec("UTF-8");
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    out.setCodec("UTF-8");   // Qt 6 streams are UTF-8 by default
+#endif
     QStringList header = {"No."};
     for (const FieldSpec &f : m_spec.fields) header << f.label;
     for (const ComputedColumn &c : m_spec.computed) header << c.label;

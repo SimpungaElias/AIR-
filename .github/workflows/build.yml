@@ -1,4 +1,4 @@
-name: Build AIR
+name: Build AIR NMAC System
 
 on:
   push:
@@ -11,6 +11,7 @@ jobs:
     name: Build on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-22.04, windows-latest, macos-latest]
 
@@ -45,10 +46,10 @@ jobs:
         mkdir -p AppDir/usr/bin
         cp bin/AIR AppDir/usr/bin/
 
-        echo -e "[Desktop Entry]\nName=AIR\nExec=AIR\nIcon=air\nType=Application\nCategories=Utility;" > AppDir/AIR.desktop
+        echo -e "[Desktop Entry]\nName=AIR NMAC System\nExec=AIR\nIcon=air\nType=Application\nCategories=Utility;" > AppDir/AIR.desktop
         cp icons/air.png AppDir/
 
-        export VERSION=1.0.0
+        export VERSION=2.0.0
 
         # Run the tool on our isolated AppDir container
         ./linuxdeployqt.AppImage AppDir/usr/bin/AIR -unsupported-allow-new-glibc -appimage
