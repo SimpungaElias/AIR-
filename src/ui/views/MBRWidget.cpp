@@ -48,19 +48,7 @@ static const QString BTN_PRIMARY =
     "}"
     "QPushButton:hover { background-color: #004494; }";
 
-static const QString BTN_DARK =
-    "QPushButton {"
-    "  background-color: #074282; color: white; font-weight: bold;"
-    "  padding: 8px 16px; border-radius: 4px; border: none; font-size: 10pt;"
-    "}"
-    "QPushButton:hover { background-color: #003366; }";
 
-static const QString BTN_DANGER =
-    "QPushButton {"
-    "  background-color: #c0392b; color: white; font-weight: bold;"
-    "  padding: 8px 16px; border-radius: 4px; border: none; font-size: 10pt;"
-    "}"
-    "QPushButton:hover { background-color: #a93226; }";
 
 static const QString BTN_NEUTRAL =
     "QPushButton {"
@@ -119,13 +107,16 @@ void MBRWidget::setupHeader() {
     grid->addWidget(comboCountry, 0, 1);
 
     grid->addWidget(new QLabel("Reporting Period From:"), 0, 2);
-    dateFrom = new QDateEdit(QDate::currentDate().addMonths(-1));
+    QSettings period;
+    dateFrom = new QDateEdit(QDate::fromString(period.value("MBR/periodFrom",
+        QDate(QDate::currentDate().year(), 1, 1).toString("yyyy-MM-dd")).toString(), "yyyy-MM-dd"));
     dateFrom->setCalendarPopup(true);
     dateFrom->setDisplayFormat("yyyy-MM-dd");
     grid->addWidget(dateFrom, 0, 3);
 
     grid->addWidget(new QLabel("To:"), 0, 4);
-    dateTo = new QDateEdit(QDate::currentDate());
+    dateTo = new QDateEdit(QDate::fromString(period.value("MBR/periodTo",
+        QDate::currentDate().toString("yyyy-MM-dd")).toString(), "yyyy-MM-dd"));
     dateTo->setCalendarPopup(true);
     dateTo->setDisplayFormat("yyyy-MM-dd");
     grid->addWidget(dateTo, 0, 5);
@@ -141,7 +132,7 @@ void MBRWidget::setupHeader() {
     grid->addWidget(new QLabel("Report No:"), 1, 4);
     spinReportNo = new QSpinBox();
     spinReportNo->setRange(1, 99999);
-    spinReportNo->setValue(1);
+    spinReportNo->setValue(period.value("MBR/reportNo", "1").toInt());
     grid->addWidget(spinReportNo, 1, 5);
 
     // ── MBA: editable combo — user can type new ones, saved for reuse ──
@@ -155,6 +146,7 @@ void MBRWidget::setupHeader() {
     comboMBA->setInsertPolicy(QComboBox::NoInsert); // We handle insert manually
     // MBAs from the CSA facility register plus locally saved codes
     UiHelpers::fillMbaCombo(comboMBA, "MBR/savedMBAs");
+    if (period.contains("MBR/mba")) comboMBA->setEditText(period.value("MBR/mba").toString());
 
     // Save MBA button
     QPushButton *btnSaveMBA = new QPushButton("Save MBA");
@@ -186,6 +178,17 @@ void MBRWidget::setupHeader() {
     mbaLay->addWidget(comboMBA, 1);
     mbaLay->addWidget(btnSaveMBA);
     grid->addLayout(mbaLay, 2, 1, 1, 3);
+
+    QLabel *periodNote = new QLabel("The ICR totals below follow this period and MBA.");
+    periodNote->setStyleSheet("color: #555; font-size: 9pt; font-weight: normal;");
+    grid->addWidget(periodNote, 2, 4, 1, 2);
+
+    // The MBR period and MBA select the ICR lines totalled in the report.
+    connect(dateFrom, &QDateEdit::dateChanged, this, &MBRWidget::periodChanged);
+    connect(dateTo, &QDateEdit::dateChanged, this, &MBRWidget::periodChanged);
+    connect(spinReportNo, QOverload<int>::of(&QSpinBox::valueChanged), this, &MBRWidget::periodChanged);
+    connect(comboMBA, QOverload<int>::of(&QComboBox::activated), this, &MBRWidget::periodChanged);
+    connect(comboMBA->lineEdit(), &QLineEdit::editingFinished, this, &MBRWidget::periodChanged);
 
     contentWidget->layout()->addWidget(headerGrp);
 }
@@ -262,35 +265,20 @@ void MBRWidget::setupInputForm() {
     spinEntryReportNo->setValue(1);
     grid->addWidget(spinEntryReportNo, 2, 3);
 
-    // Buttons
-    QHBoxLayout *btnLayout = new QHBoxLayout();
-    btnLayout->setSpacing(8);
-    btnLayout->addStretch();
-
-    QPushButton *btnAdd = new QPushButton("Add Entry");
-    btnAdd->setStyleSheet(BTN_PRIMARY);
-    btnAdd->setProperty(Theme::WRITE_PROPERTY, true);
-    btnAdd->setMinimumHeight(32);
-    connect(btnAdd, &QPushButton::clicked, this, &MBRWidget::addEntry);
-
-    btnExport = new QPushButton("Export PDF");
-    btnExport->setStyleSheet(BTN_DARK);
-    btnExport->setMinimumHeight(32);
-    connect(btnExport, &QPushButton::clicked, this, &MBRWidget::exportPDF);
-
-    QPushButton *btnDel = new QPushButton("Delete Selected");
-    btnDel->setStyleSheet(BTN_DANGER);
-    btnDel->setProperty(Theme::WRITE_PROPERTY, true);
-    btnDel->setMinimumHeight(32);
-    connect(btnDel, &QPushButton::clicked, this, &MBRWidget::deleteEntry);
-
-    btnLayout->addWidget(btnAdd);
-    btnLayout->addWidget(btnExport);
-    btnLayout->addWidget(btnDel);
-
-    grid->addLayout(btnLayout, 2, 4, 1, 2);
-
     contentWidget->layout()->addWidget(grp);
+
+    buttons = UiHelpers::makeRecordButtons();
+    btnExport = buttons.exportPdf;
+    connect(buttons.add, &QPushButton::clicked, this, &MBRWidget::addEntry);
+    connect(buttons.save, &QPushButton::clicked, this, &MBRWidget::saveChanges);
+    connect(buttons.clear, &QPushButton::clicked, this, &MBRWidget::clearForm);
+    connect(buttons.exportPdf, &QPushButton::clicked, this, &MBRWidget::exportPDF);
+    connect(buttons.remove, &QPushButton::clicked, this, &MBRWidget::deleteEntry);
+    static_cast<QVBoxLayout*>(contentWidget->layout())->addLayout(buttons.layout);
+    contentWidget->layout()->addWidget(UiHelpers::derivedNote(
+        "Lines shaded grey are the totals of the Inventory Change Report (2.3) for the reporting period and "
+        "MBA above, per change code and element; they update themselves. Enter here the physical inventories "
+        "(PB, PE), adjustments (BA) and anything the ICR does not contain."));
 }
 
 void MBRWidget::setupTable() {
@@ -305,7 +293,7 @@ void MBRWidget::setupTable() {
     });
 
     table->verticalHeader()->setVisible(false);
-    table->setAlternatingRowColors(true);
+    table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICR
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setStyleSheet(
@@ -326,6 +314,7 @@ void MBRWidget::setupTable() {
     table->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
 
     table->setMinimumHeight(260);
+    connect(table, &QTableWidget::itemSelectionChanged, this, &MBRWidget::loadSelected);
     contentWidget->layout()->addWidget(table);
 }
 
@@ -333,39 +322,113 @@ void MBRWidget::setupTable() {
 // DATA OPERATIONS
 // ─────────────────────────────────────────────────────────────────────────
 
-void MBRWidget::addEntry() {
-    // Extract just the code letter from the combo (e.g. "E — Enriched U" → "E")
-    QString elemCode    = comboElement->currentText().left(1);
-    QString isotopeCode = comboIsotopeCode->currentText().left(1);
-
+QMap<QString, QVariant> MBRWidget::formData() const {
     QMap<QString, QVariant> data;
     data["continuation"] = txtContinuation->text();
     data["entry_name"]   = comboEntryName->currentText();
-    data["element"]      = elemCode;
+    data["element"]      = comboElement->currentText().left(1);     // "E — Enriched U" → "E"
     data["weight"]       = spinWeight->value();
     data["unit"]         = comboUnit->currentText();
     data["fissile"]      = spinFissile->value();
-    data["isotope"]      = isotopeCode;
+    data["isotope"]      = comboIsotopeCode->currentText().left(1);
     data["report_no"]    = QString::number(spinEntryReportNo->value());
+    return data;
+}
 
-    if (DatabaseManager::instance().addMBREntry(data)) {
+void MBRWidget::addEntry() {
+    if (DatabaseManager::instance().addMBREntry(formData())) {
+        clearForm();
         loadData();
-        spinWeight->setValue(0);
-        spinFissile->setValue(0);
         emit dataChanged();
     } else {
         QMessageBox::critical(this, "Error", "Failed to save to database.");
     }
 }
 
+void MBRWidget::saveChanges() {
+    if (editingId <= 0) {
+        QMessageBox::warning(this, "Select Entry", "Select an entry in the table to change it.");
+        return;
+    }
+    if (!ReauthDialog::confirm(this, "Change MBR entry " + comboEntryName->currentText())) return;
+    if (DatabaseManager::instance().updateMBREntry(editingId, formData())) {
+        clearForm();
+        loadData();
+        emit dataChanged();
+    } else {
+        QMessageBox::critical(this, "Error", "Failed to save the changes.");
+    }
+}
+
+static void selectPrefix(QComboBox *combo, const QString &prefix) {
+    if (prefix.isEmpty()) return;
+    for (int i = 0; i < combo->count(); ++i)
+        if (combo->itemText(i).startsWith(prefix)) { combo->setCurrentIndex(i); return; }
+}
+
+void MBRWidget::loadSelected() {
+    const int row = table->currentRow();
+    if (row < 0 || !table->item(row, 0) || table->selectedItems().isEmpty()) return;
+    const int id = table->item(row, 0)->data(Qt::UserRole).toInt();
+    const QVariantMap r = DatabaseManager::instance().getRow("mbr_entries", id);
+    if (r.isEmpty()) return;
+    editingId = id;
+    txtContinuation->setText(r["continuation"].toString());
+    const int n = comboEntryName->findText(r["entry_name"].toString());
+    if (n >= 0) comboEntryName->setCurrentIndex(n);
+    selectPrefix(comboElement, r["element"].toString());
+    spinWeight->setValue(r["weight"].toDouble());
+    const int u = comboUnit->findText(r["unit"].toString().toUpper());
+    if (u >= 0) comboUnit->setCurrentIndex(u);
+    spinFissile->setValue(r["fissile"].toDouble());
+    selectPrefix(comboIsotopeCode, r["isotope"].toString());
+    if (r["report_no"].toInt() > 0) spinEntryReportNo->setValue(r["report_no"].toInt());
+    UiHelpers::setEditing(buttons, id, QString("entry %1 (%2)").arg(table->item(row, 0)->text(),
+                          r["entry_name"].toString()), !r.value("source").toString().isEmpty());
+}
+
+void MBRWidget::clearForm() {
+    editingId = 0;
+    table->blockSignals(true);
+    table->clearSelection();
+    table->setCurrentItem(nullptr);
+    table->blockSignals(false);
+    txtContinuation->clear();
+    comboEntryName->setCurrentIndex(0);
+    comboElement->setCurrentIndex(0);
+    spinWeight->setValue(0);
+    comboUnit->setCurrentIndex(0);
+    spinFissile->setValue(0);
+    comboIsotopeCode->setCurrentIndex(0);
+    UiHelpers::setEditing(buttons, 0);
+}
+
+void MBRWidget::periodChanged() {
+    if (dateFrom->date() > dateTo->date()) return;
+    DatabaseManager::instance().setMbrPeriod(comboMBA->currentText().trimmed(), dateFrom->date(),
+                                             dateTo->date(), QString::number(spinReportNo->value()));
+    loadData();
+    emit dataChanged();
+}
+
 void MBRWidget::deleteEntry() {
     int row = table->currentRow();
-    if (row < 0) return;
+    if (row < 0 || editingId <= 0) {
+        QMessageBox::warning(this, "Select Entry", "Please select an entry to delete.");
+        return;
+    }
 
     int id = table->item(row, 0)->data(Qt::UserRole).toInt();
+    if (!DatabaseManager::instance().derivedSource("mbr_entries", id).isEmpty()) {
+        QMessageBox::information(this, "Generated from the ICR",
+            "This line is the total of the Inventory Change Report (2.3) for the reporting period. "
+            "Change the ICR lines, or the period and MBA above.");
+        return;
+    }
     if (QMessageBox::question(this, "Confirm", "Delete this entry?") == QMessageBox::Yes) {
         if (!ReauthDialog::confirm(this, "Delete MBR entry " + table->item(row, 0)->text())) return;
         if (DatabaseManager::instance().deleteMBREntry(id)) {
+            clearForm();
             loadData();
             emit dataChanged();
         }
@@ -373,15 +436,18 @@ void MBRWidget::deleteEntry() {
 }
 
 void MBRWidget::loadData() {
+    table->blockSignals(true);
     table->setRowCount(0);
     QSqlQuery q = DatabaseManager::instance().getMBREntries();
 
     int line = 1;
+    int reselect = -1;
     while (q.next()) {
         int r = table->rowCount();
         table->insertRow(r);
 
         int dbID = q.value("id").toInt();
+        if (dbID == editingId) reselect = r;
         QTableWidgetItem *itemLine = new QTableWidgetItem(QString::number(line++));
         itemLine->setData(Qt::UserRole, dbID);
         table->setItem(r, 0, itemLine);
@@ -398,7 +464,12 @@ void MBRWidget::loadData() {
         table->setItem(r, 6, new QTableWidgetItem(QString::number(f, 'f', f == qRound(f) ? 0 : 2)));
         table->setItem(r, 7, new QTableWidgetItem(q.value("isotope").toString()));
         table->setItem(r, 8, new QTableWidgetItem(q.value("report_no").toString()));
+        if (!q.value("source").toString().isEmpty())
+            UiHelpers::shadeDerivedRow(table, r, "Total of the ICR (2.3) for the reporting period");
     }
+    if (reselect >= 0) table->selectRow(reselect);
+    else if (editingId > 0) { editingId = 0; UiHelpers::setEditing(buttons, 0); }
+    table->blockSignals(false);
     updateMuf();
 }
 

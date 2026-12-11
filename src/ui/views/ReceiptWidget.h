@@ -12,6 +12,7 @@
 #include <QLabel>
 #include <QVBoxLayout>
 #include <QCompleter>
+#include "../UiHelpers.h"
 
 class ReceiptWidget : public QWidget {
     Q_OBJECT
@@ -25,7 +26,10 @@ signals:
     void dataChanged();
 
 private slots:
-    void saveReceipt();
+    void saveReceipt();       // Add Record
+    void saveChanges();       // Save Changes
+    void clearForm();         // Clear Form
+    void loadSelected();
     void exportPDF();
     void deleteSelected();
 
@@ -34,6 +38,8 @@ private:
     void setupReportHeader(QVBoxLayout *layout);
     void setupInputForm(QVBoxLayout *layout);
     void setupTable(QVBoxLayout *layout);
+    bool collectForm(QMap<QString, QVariant> &data);
+    void reportPropagation(const QMap<QString, QVariant> &data, const QString &verb);
 
     // Report Header Fields
     QComboBox   *comboCountry;     // Searchable IAEA country list
@@ -51,6 +57,7 @@ private:
     QComboBox      *comboMbaFrom;
     QComboBox      *comboCode;
     QComboBox      *comboElement;
+    QComboBox      *comboKMP;
     QSpinBox       *spinItems;
     QDoubleSpinBox *spinWeightU;
     QDoubleSpinBox *spinWeightU235;
@@ -58,6 +65,8 @@ private:
 
     // Display Table
     QTableWidget *table;
+    UiHelpers::RecordButtons buttons;
+    int editingId = 0;
 };
 
 #endif // RECEIPTWIDGET_H

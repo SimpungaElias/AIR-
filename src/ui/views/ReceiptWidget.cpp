@@ -43,52 +43,20 @@ static const QString GB_STYLE =
     "}";
 
 // ── Shared button styles — same across all widgets ─────────────────────────
-static const QString BTN_PRIMARY =
-    "QPushButton {"
-    "  background-color: #0056b3;"
-    "  color: white;"
-    "  font-weight: bold;"
-    "  padding: 8px 16px;"
-    "  border-radius: 4px;"
-    "  border: none;"
-    "  font-size: 10pt;"
-    "}"
-    "QPushButton:hover { background-color: #004494; }";
 
-static const QString BTN_DARK =
-    "QPushButton {"
-    "  background-color: #074282;"
-    "  color: white;"
-    "  font-weight: bold;"
-    "  padding: 8px 16px;"
-    "  border-radius: 4px;"
-    "  border: none;"
-    "  font-size: 10pt;"
-    "}"
-    "QPushButton:hover { background-color: #003366; }";
 
-static const QString BTN_DANGER =
-    "QPushButton {"
-    "  background-color: #c0392b;"
-    "  color: white;"
-    "  font-weight: bold;"
-    "  padding: 8px 16px;"
-    "  border-radius: 4px;"
-    "  border: none;"
-    "  font-size: 10pt;"
-    "}"
-    "QPushButton:hover { background-color: #a93226; }";
 
 // ──────────────────────────────────────────────────────────────────────────
 
 
 ReceiptWidget::ReceiptWidget(QWidget *parent) : QWidget(parent) {
     setupUI();
+    refreshMBAList();
     refreshTable();
 }
 
 void ReceiptWidget::setupUI() {
-    QVBoxLayout *mainLayout = new QVBoxLayout(this);
+    QVBoxLayout *mainLayout = UiHelpers::scrollableLayout(this);
     mainLayout->setContentsMargins(15, 15, 15, 15);
     mainLayout->setSpacing(12);
 
@@ -246,40 +214,35 @@ void ReceiptWidget::setupInputForm(QVBoxLayout *layout) {
     spinWeightU235->setDecimals(3);
     grid->addWidget(spinWeightU235, 2, 5);
 
-    // Row 3: Material Form | Buttons
+    // Row 3: Material Form | KMP
     grid->addWidget(new QLabel("Material Form:"), 3, 0);
     txtForm = new QLineEdit;
     txtForm->setPlaceholderText("e.g. UO2 Powder");
     grid->addWidget(txtForm, 3, 1, 1, 3);
 
-    // Buttons — consistent sizing, same pattern as MBRWidget
-    QHBoxLayout *btnLayout = new QHBoxLayout;
-    btnLayout->setSpacing(8);
-
-    QPushButton *btnSave = new QPushButton("Add Entry");
-    btnSave->setStyleSheet(BTN_PRIMARY);
-    btnSave->setProperty(Theme::WRITE_PROPERTY, true);
-    btnSave->setMinimumHeight(32);
-    connect(btnSave, &QPushButton::clicked, this, &ReceiptWidget::saveReceipt);
-
-    QPushButton *btnExport = new QPushButton("Export PDF");
-    btnExport->setStyleSheet(BTN_DARK);
-    btnExport->setMinimumHeight(32);
-    connect(btnExport, &QPushButton::clicked, this, &ReceiptWidget::exportPDF);
-
-    QPushButton *btnDelete = new QPushButton("Delete Selected");
-    btnDelete->setStyleSheet(BTN_DANGER);
-    btnDelete->setProperty(Theme::WRITE_PROPERTY, true);
-    btnDelete->setMinimumHeight(32);
-    connect(btnDelete, &QPushButton::clicked, this, &ReceiptWidget::deleteSelected);
-
-    btnLayout->addWidget(btnSave);
-    btnLayout->addWidget(btnExport);
-    btnLayout->addWidget(btnDelete);
-
-    grid->addLayout(btnLayout, 3, 4, 1, 2);
+    grid->addWidget(new QLabel("KMP:"), 3, 4);
+    comboKMP = new QComboBox;
+    comboKMP->setEditable(true);
+    comboKMP->setInsertPolicy(QComboBox::NoInsert);
+    comboKMP->setToolTip("Key measurement point of the change; it is carried into the PIL (2.4).");
+    grid->addWidget(comboKMP, 3, 5);
 
     layout->addWidget(grp);
+
+    // Action row: Add Record | Save Changes | Clear Form | Export PDF | Delete Selected
+    buttons = UiHelpers::makeRecordButtons();
+    connect(buttons.add, &QPushButton::clicked, this, &ReceiptWidget::saveReceipt);
+    connect(buttons.save, &QPushButton::clicked, this, &ReceiptWidget::saveChanges);
+    connect(buttons.clear, &QPushButton::clicked, this, &ReceiptWidget::clearForm);
+    connect(buttons.exportPdf, &QPushButton::clicked, this, &ReceiptWidget::exportPDF);
+    connect(buttons.remove, &QPushButton::clicked, this, &ReceiptWidget::deleteSelected);
+    layout->addLayout(buttons.layout);
+
+    layout->addWidget(UiHelpers::derivedNote(
+        "Each line recorded here is carried automatically into the General Ledger (2.9), the Physical "
+        "Inventory Listing (2.4, one item per batch in stock), the Material Balance Report (2.5, totals for "
+        "the MBR period) and, for losses LN / LD / LA, the Nuclear Loss Items (2.6). Enter there only "
+        "what the ICR does not contain, such as positions, burnup or the ending balance."));
 }
 
 void ReceiptWidget::setupTable(QVBoxLayout *layout) {
@@ -288,10 +251,10 @@ void ReceiptWidget::setupTable(QVBoxLayout *layout) {
     layout->addWidget(tableTitle);
 
     table = new QTableWidget;
-    table->setColumnCount(10);
+    table->setColumnCount(12);
 
     QStringList headers;
-    headers << "Line" << "Batch Identity" << "Items" << "IC Code"
+    headers << "Line" << "Date" << "Batch Identity" << "KMP" << "Items" << "IC Code"
             << "Elem\nCode (U)" << "Iso\nCode (U)" << "Elem\nWt (g)" << "Iso\nWt (g)"
             << "Elem\nCode (P)" << "Elem\nWt (g)";
 
@@ -315,25 +278,29 @@ void ReceiptWidget::setupTable(QVBoxLayout *layout) {
         "}"
     );
 
-    layout->addWidget(table);
+    table->setMinimumHeight(260);
+    connect(table, &QTableWidget::itemSelectionChanged, this, &ReceiptWidget::loadSelected);
+    layout->addWidget(table, 1);
 }
 
 // ──────────────────────────────────────────────────────────────────────────
 // DATA OPERATIONS
 // ──────────────────────────────────────────────────────────────────────────
 
-void ReceiptWidget::saveReceipt() {
-    if (txtBatch->text().isEmpty()) {
+bool ReceiptWidget::collectForm(QMap<QString, QVariant> &data) {
+    if (txtBatch->text().trimmed().isEmpty()) {
         QMessageBox::warning(this, "Input Error", "Batch Identity is required.");
-        return;
+        return false;
     }
     if (spinWeightU->value() <= 0) {
         QMessageBox::warning(this, "Input Error", "Element weight must be greater than 0.");
-        return;
+        return false;
     }
-
-    QMap<QString, QVariant> data;
-    data["batch_number"]  = txtBatch->text();
+    if (spinWeightU235->value() > spinWeightU->value()) {
+        QMessageBox::warning(this, "Input Error", "The isotope / fissile weight cannot exceed the element weight.");
+        return false;
+    }
+    data["batch_number"]  = txtBatch->text().trimmed();
     data["to_mba"]        = comboMbaTo->currentText();
     data["from_mba"]      = comboMbaFrom->currentText();
     data["change_code"]   = comboCode->currentText().left(2);
@@ -344,15 +311,30 @@ void ReceiptWidget::saveReceipt() {
     data["weight_u235"]   = spinWeightU235->value();
     data["physical_form"] = txtForm->text();
     data["chemical_form"] = "Oxide";
-    data["kmp"]           = "A";
+    data["kmp"]           = comboKMP->currentText().trimmed();
     data["unit"]          = "g";
     data["manufacturer"]  = data["from_mba"];
+    data["mba"]           = comboMBA->currentText().trimmed();
+    data["report_no"]     = QString::number(spinReportNo->value());
+    return true;
+}
 
+void ReceiptWidget::reportPropagation(const QMap<QString, QVariant> &data, const QString &verb) {
+    const QString code = data["change_code"].toString();
+    QStringList updated = {"General Ledger (2.9)", "Physical Inventory Listing (2.4)",
+                           "Material Balance Report (2.5)"};
+    if (DatabaseManager::isLossCode(code)) updated << "Nuclear Loss Items (2.6)";
+    QMessageBox::information(this, "Inventory Change " + verb,
+        QString("%1 for batch %2 %3.\n\nAlso updated automatically:\n  • %4")
+            .arg(code, data["batch_number"].toString(), verb.toLower(), updated.join("\n  • ")));
+}
+
+void ReceiptWidget::saveReceipt() {
+    QMap<QString, QVariant> data;
+    if (!collectForm(data)) return;
     if (DatabaseManager::instance().registerInventoryChange(data)) {
-        QMessageBox::information(this, "Success", "Inventory change recorded successfully.");
-        txtBatch->clear();
-        spinWeightU->setValue(0);
-        spinWeightU235->setValue(0);
+        reportPropagation(data, "Recorded");
+        clearForm();
         refreshTable();
         emit dataChanged();
     } else {
@@ -360,9 +342,84 @@ void ReceiptWidget::saveReceipt() {
     }
 }
 
+void ReceiptWidget::saveChanges() {
+    if (editingId <= 0) {
+        QMessageBox::warning(this, "Select Record", "Select a line in the table to change it.");
+        return;
+    }
+    QMap<QString, QVariant> data;
+    if (!collectForm(data)) return;
+    if (!ReauthDialog::confirm(this, "Change inventory change (ICR) record"))
+        return;
+    if (DatabaseManager::instance().updateInventoryChange(editingId, data)) {
+        reportPropagation(data, "Saved");
+        clearForm();
+        refreshTable();
+        emit dataChanged();
+    } else {
+        QMessageBox::critical(this, "Error", "Failed to save the changes.");
+    }
+}
+
+static void selectByCode(QComboBox *combo, const QString &code) {
+    for (int i = 0; i < combo->count(); ++i)
+        if (combo->itemText(i).left(code.size()).compare(code, Qt::CaseInsensitive) == 0
+            && (combo->itemText(i).size() == code.size() || combo->itemText(i).at(code.size()) == ' ')) {
+            combo->setCurrentIndex(i);
+            return;
+        }
+}
+
+static void setComboText(QComboBox *combo, const QString &text) {
+    const int idx = combo->findText(text);
+    if (idx >= 0) combo->setCurrentIndex(idx);
+    else if (combo->isEditable()) combo->setEditText(text);
+}
+
+void ReceiptWidget::loadSelected() {
+    const int row = table->currentRow();
+    if (row < 0 || !table->item(row, 0) || table->selectedItems().isEmpty()) return;
+    const int id = table->item(row, 0)->data(Qt::UserRole).toInt();
+    const QVariantMap r = DatabaseManager::instance().getInventoryChange(id);
+    if (r.isEmpty()) return;
+    editingId = id;
+    txtBatch->setText(r["batch_number"].toString());
+    selectByCode(comboCode, r["change_type"].toString());
+    spinItems->setValue(r["items_count"].toInt());
+    dateEdit->setDate(QDate::fromString(r["record_date"].toString(), "yyyy-MM-dd"));
+    selectByCode(comboElement, r["element"].toString().left(1));
+    const double inc = r["increase_u"].toDouble();
+    spinWeightU->setValue(inc > 0 ? inc : r["decrease_u"].toDouble());
+    spinWeightU235->setValue(r["weight_iso"].toDouble());
+    txtForm->setText(r["physical_form"].toString());
+    setComboText(comboKMP, r["kmp"].toString());
+    if (!r["to_mba"].toString().isEmpty())   setComboText(comboMbaTo, r["to_mba"].toString());
+    if (!r["from_mba"].toString().isEmpty()) setComboText(comboMbaFrom, r["from_mba"].toString());
+    if (!r["mba"].toString().isEmpty())      setComboText(comboMBA, r["mba"].toString());
+    if (r["report_no"].toInt() > 0)          spinReportNo->setValue(r["report_no"].toInt());
+    UiHelpers::setEditing(buttons, id, QString("ICR line %1").arg(table->item(row, 0)->text()));
+}
+
+void ReceiptWidget::clearForm() {
+    editingId = 0;
+    table->blockSignals(true);
+    table->clearSelection();
+    table->setCurrentItem(nullptr);
+    table->blockSignals(false);
+    txtBatch->clear();
+    comboCode->setCurrentIndex(0);
+    spinItems->setValue(1);
+    dateEdit->setDate(QDate::currentDate());
+    comboElement->setCurrentIndex(0);
+    spinWeightU->setValue(0);
+    spinWeightU235->setValue(0);
+    txtForm->clear();
+    UiHelpers::setEditing(buttons, 0);
+}
+
 void ReceiptWidget::deleteSelected() {
     int row = table->currentRow();
-    if (row < 0) {
+    if (row < 0 || editingId <= 0) {
         QMessageBox::warning(this, "Select Item", "Please select a row to delete.");
         return;
     }
@@ -370,11 +427,13 @@ void ReceiptWidget::deleteSelected() {
     int id = table->item(row, 0)->data(Qt::UserRole).toInt();
 
     if (QMessageBox::question(this, "Confirm",
-            "Delete this inventory change?\nThe deletion is recorded in the audit trail.",
+            "Delete this inventory change?\nThe General Ledger, PIL, MBR and NLI lines generated from it "
+            "are updated as well, and the deletion is recorded in the audit trail.",
             QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
         if (!ReauthDialog::confirm(this, "Delete inventory change (ICR line " + table->item(row, 0)->text() + ")"))
             return;
         if (DatabaseManager::instance().deleteInventoryChange(id)) {
+            clearForm();
             refreshTable();
             emit dataChanged();
         } else {
@@ -384,11 +443,13 @@ void ReceiptWidget::deleteSelected() {
 }
 
 void ReceiptWidget::refreshTable() {
+    table->blockSignals(true);
     table->setRowCount(0);
 
     QSqlQuery query = DatabaseManager::instance().getInventoryChanges();
 
     int line = 1;
+    int reselect = -1;
     while (query.next()) {
         int r = table->rowCount();
         table->insertRow(r);
@@ -402,31 +463,29 @@ void ReceiptWidget::refreshTable() {
         double wInc   = query.value("increase_u").toDouble();
         double wElem  = wInc > 0 ? wInc : query.value("decrease_u").toDouble();
         double wIso   = query.value("weight_u235").toDouble();
+        if (id == editingId) reselect = r;
 
         QTableWidgetItem *itemLine = new QTableWidgetItem(QString::number(line++));
         itemLine->setData(Qt::UserRole, id);
         table->setItem(r, 0, itemLine);
 
-        table->setItem(r, 1, new QTableWidgetItem(batch));
-        table->setItem(r, 2, new QTableWidgetItem(QString::number(items)));
-        table->setItem(r, 3, new QTableWidgetItem(code));
+        table->setItem(r, 1, new QTableWidgetItem(query.value("record_date").toString()));
+        table->setItem(r, 2, new QTableWidgetItem(batch));
+        table->setItem(r, 3, new QTableWidgetItem(query.value("kmp").toString()));
+        table->setItem(r, 4, new QTableWidgetItem(QString::number(items)));
+        table->setItem(r, 5, new QTableWidgetItem(code));
 
-        if (elCode != "P") {
-            table->setItem(r, 4, new QTableWidgetItem(elCode));
-            table->setItem(r, 5, new QTableWidgetItem("G"));
-            table->setItem(r, 6, new QTableWidgetItem(QString::number(wElem, 'f', 2)));
-            table->setItem(r, 7, new QTableWidgetItem(QString::number(wIso,  'f', 3)));
-            table->setItem(r, 8, new QTableWidgetItem(""));
-            table->setItem(r, 9, new QTableWidgetItem(""));
-        } else {
-            table->setItem(r, 4, new QTableWidgetItem(""));
-            table->setItem(r, 5, new QTableWidgetItem(""));
-            table->setItem(r, 6, new QTableWidgetItem(""));
-            table->setItem(r, 7, new QTableWidgetItem(""));
-            table->setItem(r, 8, new QTableWidgetItem("P"));
-            table->setItem(r, 9, new QTableWidgetItem(QString::number(wElem, 'f', 2)));
-        }
+        const bool pu = (elCode == "P");
+        table->setItem(r, 6, new QTableWidgetItem(pu ? QString() : elCode));
+        table->setItem(r, 7, new QTableWidgetItem(pu ? QString() : DatabaseManager::isotopeCodeFor(elCode)));
+        table->setItem(r, 8, new QTableWidgetItem(pu ? QString() : QString::number(wElem, 'f', 2)));
+        table->setItem(r, 9, new QTableWidgetItem(pu ? QString() : QString::number(wIso, 'f', 3)));
+        table->setItem(r, 10, new QTableWidgetItem(pu ? QStringLiteral("P") : QString()));
+        table->setItem(r, 11, new QTableWidgetItem(pu ? QString::number(wElem, 'f', 2) : QString()));
     }
+    if (reselect >= 0) table->selectRow(reselect);
+    else if (editingId > 0) { editingId = 0; UiHelpers::setEditing(buttons, 0); }
+    table->blockSignals(false);
 }
 
 void ReceiptWidget::exportPDF() {
@@ -459,4 +518,12 @@ void ReceiptWidget::refreshMBAList() {
     UiHelpers::fillMbaCombo(comboMBA, "ICR/savedMBAs");
     UiHelpers::fillMbaCombo(comboMbaTo, "ICR/savedMBAs", {"EXT (External)"});
     UiHelpers::fillMbaCombo(comboMbaFrom, "ICR/savedMBAs", {"EXT (External)"});
+    const QString kmp = comboKMP->currentText();
+    comboKMP->blockSignals(true);
+    comboKMP->clear();
+    QStringList kmps = DatabaseManager::instance().registeredKMPs();
+    if (kmps.isEmpty()) kmps << "A";
+    comboKMP->addItems(kmps);
+    if (!kmp.isEmpty()) setComboText(comboKMP, kmp);
+    comboKMP->blockSignals(false);
 }

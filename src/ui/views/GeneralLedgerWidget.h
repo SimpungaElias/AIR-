@@ -10,6 +10,7 @@
 #include <QDateEdit>
 #include <QVBoxLayout>
 #include <QPushButton>
+#include "../UiHelpers.h"
 
 class GeneralLedgerWidget : public QWidget {
     Q_OBJECT
@@ -19,13 +20,14 @@ public:
     void refreshData();
     void refreshMBAList();
 
-    // --- THIS IS THE FIX ---
 signals:
-    void dataChanged(); 
-    // -----------------------
+    void dataChanged();
 
 private slots:
-    void addEntry();
+    void addEntry();          // Add Record
+    void saveChanges();       // Save Changes
+    void clearForm();         // Clear Form
+    void loadSelected();
     void exportPDF();
     void deleteEntry();
 
@@ -34,6 +36,7 @@ private:
     void setupReportHeader(QVBoxLayout *layout);
     void setupInputForm(QVBoxLayout *layout);
     void setupComplexTable(QVBoxLayout *layout);
+    bool formData(QMap<QString, QVariant> &data);
 
     // Report Header Fields
     QLineEdit *txtFacility;
@@ -60,6 +63,10 @@ private:
     double balU;
     double balU235;
     int balItems;
+
+    QDoubleSpinBox *spinItems = nullptr;
+    UiHelpers::RecordButtons buttons;
+    int editingId = 0;
 };
 
 #endif // GENERALLEDGERWIDGET_H

@@ -20,7 +20,7 @@ int main(int argc, char *argv[]) {
 
     // App metadata — used by QSettings for preferences and system settings
     a.setApplicationName("AIR");
-    a.setApplicationVersion("2.0.0");
+    a.setApplicationVersion("2.1.0");
     a.setOrganizationName("AIR_System");
 
 // =========================================================================

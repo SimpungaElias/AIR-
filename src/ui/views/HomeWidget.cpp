@@ -13,6 +13,8 @@
 #include <QSettings>
 #include "../Theme.h"
 #include "../../core/Safeguards.h"
+#include "../../core/Session.h"
+#include "../../modules/ModuleSpec.h"
 
 HomeWidget::HomeWidget(QWidget *parent) : QWidget(parent) {
     setupUI();
@@ -27,7 +29,7 @@ void HomeWidget::setupUI() {
     // --- 0. Status cards: integrity, upcoming declarations, agreements ---
     QHBoxLayout *cards = new QHBoxLayout;
     cards->setSpacing(12);
-    auto makeCard = [&](const QString &heading, QLabel *&body) {
+    auto makeCard = [&](const QString &heading, QLabel *&body) -> QLabel* {
         QFrame *card = new QFrame;
         card->setObjectName("HomeCard");
         card->setStyleSheet("QFrame#HomeCard { background-color: white; border: 2px solid #003366; border-radius: 4px; }");
@@ -44,11 +46,41 @@ void HomeWidget::setupUI() {
         l->addWidget(h);
         l->addWidget(body, 1);
         cards->addWidget(card, 1);
+        return h;
     };
     makeCard("Data Integrity", cardIntegrity);
     makeCard("Upcoming Declarations", cardDeadlines);
-    makeCard("Safeguards Agreements", cardAgreements);
+    headAgreements = makeCard("Safeguards Agreements", cardAgreements);
     mainLayout->addLayout(cards);
+
+    // --- Register overview, shown to SQP and AP operators ---
+    overviewSection = new QWidget;
+    QVBoxLayout *ov = new QVBoxLayout(overviewSection);
+    ov->setContentsMargins(0, 0, 0, 0);
+    overviewHeader = new QLabel;
+    overviewHeader->setStyleSheet("color: #003366;");
+    overviewHeader->setAlignment(Qt::AlignCenter);
+    ov->addWidget(overviewHeader);
+    overviewTable = new QTableWidget(0, 4);
+    overviewTable->setHorizontalHeaderLabels({"No.", "Register / Declaration", "Records", "Last change"});
+    overviewTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    overviewTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    overviewTable->verticalHeader()->setVisible(false);
+    overviewTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    overviewTable->setSelectionMode(QAbstractItemView::NoSelection);
+    overviewTable->setAlternatingRowColors(true);
+    overviewTable->setStyleSheet("QHeaderView::section { background-color: #f0f0f0; font-weight: bold; border: 1px solid #ccc; }"
+                                 "QTableWidget { border: 1px solid #ccc; }");
+    ov->addWidget(overviewTable, 1);
+    mainLayout->addWidget(overviewSection, 1);
+
+    // --- CSA previews: General Ledger and MBR ---
+    csaSection = new QWidget;
+    QVBoxLayout *csaLayout = new QVBoxLayout(csaSection);
+    csaLayout->setContentsMargins(0, 0, 0, 0);
+    csaLayout->setSpacing(15);
+    mainLayout->addWidget(csaSection, 1);
+    mainLayout = csaLayout;
 
     // --- 1. General Ledger Section ---
     QLabel *glHeader = new QLabel("<h2>General Ledger Preview</h2>");
@@ -122,21 +154,28 @@ void HomeWidget::setupGLPreview(QVBoxLayout *layout) {
 }
 
 void HomeWidget::refreshCards() {
-    // Integrity
-    const AuditChainStatus chain = DatabaseManager::instance().verifyAuditChain();
-    const int tampered = DatabaseManager::instance().countTamperedRecords();
+    const Session &session = Session::instance();
+    const QString agreement = session.operatorAgreement();   // empty for Admin / Inspector
+
+    // Integrity: operators see the records of their agreement; the audit
+    // chain status is shown to the administrator only.
+    const int tampered = DatabaseManager::instance().countTamperedRecords(agreement);
     QString integ;
-    integ += chain.intact
-        ? QString("<span style='color:#27ae60; font-weight:bold;'>&#10004; Audit chain verified</span> (%1 entries)").arg(chain.entries)
-        : QString("<span style='color:#c0392b; font-weight:bold;'>&#10008; Audit chain broken at entry #%1</span>").arg(chain.firstBrokenId);
-    integ += "<br>";
+    if (session.canViewAudit()) {
+        const AuditChainStatus chain = DatabaseManager::instance().verifyAuditChain();
+        integ += chain.intact
+            ? QString("<span style='color:#27ae60; font-weight:bold;'>&#10004; Audit chain verified</span> (%1 entries)").arg(chain.entries)
+            : QString("<span style='color:#c0392b; font-weight:bold;'>&#10008; Audit chain broken at entry #%1</span>").arg(chain.firstBrokenId);
+        integ += "<br>";
+    }
+    if (!agreement.isEmpty()) integ += QString("<b>%1 records</b><br>").arg(agreement);
     integ += tampered == 0
         ? QString("<span style='color:#27ae60; font-weight:bold;'>&#10004; All signed records verified</span>")
         : QString("<span style='color:#c0392b; font-weight:bold;'>&#10008; %1 record(s) altered outside AIR</span>").arg(tampered);
     cardIntegrity->setText(integ);
 
     // Deadlines
-    const QList<Safeguards::Obligation> next = Safeguards::upcomingObligations(QDate::currentDate(), 3);
+    const QList<Safeguards::Obligation> next = Safeguards::upcomingObligations(QDate::currentDate(), 3, agreement);
     if (next.isEmpty()) {
         cardDeadlines->setText("<span style='color:#27ae60;'>No outstanding declarations.</span>");
     } else {
@@ -159,9 +198,27 @@ void HomeWidget::refreshCards() {
     QString agr = QString("<b>State:</b> %1<br>").arg(Theme::stateName().isEmpty()
                      ? QString("<span style='color:#e67e22;'>not set — see System Settings</span>")
                      : Theme::stateName().toHtmlEscaped());
-    agr += QString("<b>CSA:</b> %1<br>").arg(regime == "CSA with SQP" ? "in force, with SQP" : "in force (full reporting)");
-    agr += QString("<b>AP:</b> %1").arg(ap ? "in force" : "not in force");
-    if (regime == "CSA with SQP") {
+    headAgreements->setText(agreement.isEmpty() ? QStringLiteral("Safeguards Agreements")
+                                                : QString("%1 Status").arg(agreement));
+    if (agreement == Agreements::AP) {
+        agr += QString("<b>Additional Protocol:</b> %1<br>").arg(ap ? "in force" : "not in force");
+        agr += "<b>Your role:</b> AP Operator — Article 2 declarations (3.1–3.10)";
+        cardAgreements->setText(agr);
+        return;
+    }
+    if (agreement == Agreements::CSA) {
+        agr += QString("<b>CSA:</b> %1<br>").arg(regime == "CSA with SQP" ? "in force, with SQP" : "in force (full reporting)");
+        agr += "<b>Your role:</b> CSA Operator — nuclear material accountancy and reports (2.1–2.9)";
+        cardAgreements->setText(agr);
+        return;
+    }
+    if (agreement != Agreements::SQP) {
+        agr += QString("<b>CSA:</b> %1<br>").arg(regime == "CSA with SQP" ? "in force, with SQP" : "in force (full reporting)");
+        agr += QString("<b>AP:</b> %1").arg(ap ? "in force" : "not in force");
+    } else {
+        agr += QString("<b>SQP:</b> %1").arg(regime == "CSA with SQP" ? "in force" : "not in force (full CSA reporting)");
+    }
+    if (regime == "CSA with SQP" || agreement == Agreements::SQP) {
         const auto res = Safeguards::evaluateSqpEligibility(Safeguards::HoldingsSource::PhysicalInventory);
         QString colour = "#27ae60";
         if (res.state == Safeguards::EligibilityState::Approaching) colour = "#e67e22";
@@ -172,8 +229,40 @@ void HomeWidget::refreshCards() {
     cardAgreements->setText(agr);
 }
 
+void HomeWidget::refreshOverview(const QString &agreement) {
+    overviewHeader->setText(QString("<h2>%1 Registers and Declarations</h2>")
+                            .arg(agreement == Agreements::SQP ? "Small Quantities Protocol" : "Additional Protocol"));
+    overviewTable->setRowCount(0);
+    for (const QString &key : ModuleCatalog::keys()) {
+        const ModuleSpec spec = ModuleCatalog::spec(key);
+        if (spec.agreement != agreement) continue;
+        const QList<SafeguardsRecord> recs = DatabaseManager::instance().getRecords(key);
+        QString last;
+        for (const SafeguardsRecord &r : recs) {
+            const QString t = r.updatedAt.isEmpty() ? r.createdAt : r.updatedAt;
+            if (t > last) last = t;
+        }
+        const int row = overviewTable->rowCount();
+        overviewTable->insertRow(row);
+        overviewTable->setItem(row, 0, new QTableWidgetItem(spec.code));
+        overviewTable->setItem(row, 1, new QTableWidgetItem(spec.title));
+        QTableWidgetItem *count = new QTableWidgetItem(QString::number(recs.size()));
+        count->setTextAlignment(Qt::AlignCenter);
+        if (recs.isEmpty()) count->setForeground(QColor("#e67e22"));
+        overviewTable->setItem(row, 2, count);
+        overviewTable->setItem(row, 3, new QTableWidgetItem(last.isEmpty() ? QStringLiteral("—") : last));
+    }
+}
+
 void HomeWidget::refreshData() {
     refreshCards();
+    // SQP and AP operators get an overview of their own registers; the
+    // accountancy previews belong to the CSA.
+    const QString agreement = Session::instance().operatorAgreement();
+    const bool showCsa = Session::instance().canView(Agreements::CSA);
+    csaSection->setVisible(showCsa);
+    overviewSection->setVisible(!showCsa);
+    if (!showCsa) { refreshOverview(agreement); return; }
     // ==========================================
     // 1. REFRESH GENERAL LEDGER (WITH TAMPER CHECK)
     // ==========================================
@@ -208,7 +297,7 @@ void HomeWidget::refreshData() {
             balU -= u; balU235 -= u235; balItems -= items; 
         } else if (type == "Other Increase") {
             balU += u; balU235 += u235; 
-        } else if (type == "Other Decrease") {
+        } else if (type == "Other Decrease" || type == "Nuclear Loss") {
             balU -= u; balU235 -= u235; 
         } else if (type == "PIL (Set Balance)") {
             if(lineCounter == 1 && balU == 0) { 
@@ -244,7 +333,7 @@ void HomeWidget::refreshData() {
             setC(7, QString::number(u)); setC(8, QString::number(u235));
         } else if (type == "Shipment") {
             setC(9, QString::number(u)); setC(10, QString::number(u235));
-        } else if (type == "Other Decrease") {
+        } else if (type == "Other Decrease" || type == "Nuclear Loss") {
             setC(11, QString::number(u)); setC(12, QString::number(u235));
         }
 

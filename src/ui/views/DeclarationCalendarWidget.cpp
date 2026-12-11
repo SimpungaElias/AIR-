@@ -2,6 +2,7 @@
 #include "../Theme.h"
 #include "../dialogs/ReauthDialog.h"
 #include "../../db/DatabaseManager.h"
+#include "../../core/Session.h"
 #include "../../utils/ReportGenerator.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -94,7 +95,10 @@ void DeclarationCalendarWidget::refresh() {
     const bool ap = s.value("Org/apInForce", true).toBool();
     lblRegime->setText(QString("Regime: %1%2").arg(regime, ap ? " + Additional Protocol" : ""));
 
-    obligations = obligationsForYear(spinYear->value());
+    obligations.clear();
+    // Operators see only the obligations of their own agreement.
+    for (const Obligation &o : obligationsForYear(spinYear->value()))
+        if (Session::instance().canView(o.agreement)) obligations << o;
     table->setRowCount(0);
     int overdue = 0, soon = 0, done = 0;
     for (const Obligation &o : obligations) {

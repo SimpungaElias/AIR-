@@ -10,6 +10,7 @@
 #include <QList>
 #include <QDebug>
 #include <QStringList>
+#include <QDate>
 
 // A record of one safeguards operation (declaration, register entry, report
 // log...). Fields live in a JSON payload; the row is signed with SHA-256 so
@@ -58,7 +59,8 @@ public:
     bool updateRecord(int id, const QVariantMap &payload);
     bool deleteRecord(int id);
     QList<SafeguardsRecord> getRecords(const QString &module);
-    int  countTamperedRecords();
+    // Counts rows whose signature no longer matches; an empty agreement counts all.
+    int  countTamperedRecords(const QString &agreement = QString());
 
     // Facility register (CSA 2.1) helpers used across the application
     QStringList registeredMBAs();
@@ -69,13 +71,29 @@ public:
     bool registerInventoryChange(const QMap<QString, QVariant> &data);
     QSqlQuery getInventoryChanges();
     QSqlQuery getICRData(const QString &mba, const QString &startDate, const QString &endDate);
+    bool updateInventoryChange(int id, const QMap<QString, QVariant> &data);
+    QVariantMap getInventoryChange(int id);
     bool deleteInventoryChange(int id);
     static bool isIncreaseCode(const QString &code);
     static bool isDecreaseCode(const QString &code);
+    static bool isLossCode(const QString &code);
+    static QString ledgerTypeForCode(const QString &code);
+    static QString isotopeCodeFor(const QString &element);
+
+    // Rebuilds the GL, NLI, PIL and MBR rows generated from the ICR.
+    void syncDerivedFromIcr();
+    // MBR period and MBA used for the MBR totals generated from the ICR.
+    void setMbrPeriod(const QString &mba, const QDate &from, const QDate &to, const QString &reportNo);
+
+    // A row of manual_ledger, lii_manual, nli_manual or mbr_entries.
+    QVariantMap getRow(const QString &table, int id);
+    // Non-empty when the row was generated from the ICR.
+    QString derivedSource(const QString &table, int id);
 
     // ── General Ledger ───────────────────────────────────────────────────
     bool addManualLedgerEntry(const QMap<QString, QVariant> &data);
     QSqlQuery getManualLedgerEntries();
+    bool updateManualLedgerEntry(int id, const QMap<QString, QVariant> &data);
     bool deleteManualLedgerEntry(int id);
     QSqlQuery getGeneralLedgerData(const QString &mba, const QString &elementFilter);
 
@@ -83,16 +101,19 @@ public:
     bool addLIIEntry(const QMap<QString, QVariant> &data);
     QSqlQuery getLIIEntries();
     QSqlQuery getLIIData(const QString &mba, const QString &date);
+    bool updateLIIEntry(int id, const QMap<QString, QVariant> &data);
     bool deleteLIIEntry(int id);
 
     // ── Nuclear Loss Items ───────────────────────────────────────────────
     bool addNLIEntry(const QMap<QString, QVariant> &data);
     QSqlQuery getNLIEntries();
+    bool updateNLIEntry(int id, const QMap<QString, QVariant> &data);
     bool deleteNLIEntry(int id);
 
     // ── Material Balance Report ──────────────────────────────────────────
     bool addMBREntry(const QMap<QString, QVariant> &data);
     QSqlQuery getMBREntries(int limit = 0); // 0 = all, >0 = most recent rows
+    bool updateMBREntry(int id, const QMap<QString, QVariant> &data);
     bool deleteMBREntry(int id);
 
     // ── Backup / Restore (Admin only) ────────────────────────────────────
@@ -112,7 +133,9 @@ private:
     DatabaseManager() {}
     void initTables();
     void ensureColumn(const QString &table, const QString &column, const QString &type);
-    bool requireWrite(const QString &module);
+    bool requireWrite(const QString &module, const QVariantMap &payload = QVariantMap());
+    bool refuseDerived(const QString &table, int id, const QString &module);
+    int  findOrCreateBatch(const QMap<QString, QVariant> &data, bool decrease);
     bool requireAdmin(const QString &module);
     static QString recordSignature(const SafeguardsRecord &r, const QString &payloadJson);
     static QString auditHash(const QString &prev, const QString &ts, const QString &user,

@@ -42,41 +42,8 @@ static const QString GB_STYLE =
     "}";
 
 // ── Shared button styles — identical across all widgets ───────────────────
-static const QString BTN_PRIMARY =
-    "QPushButton {"
-    "  background-color: #0056b3;"
-    "  color: white;"
-    "  font-weight: bold;"
-    "  padding: 8px 16px;"
-    "  border-radius: 4px;"
-    "  border: none;"
-    "  font-size: 10pt;"
-    "}"
-    "QPushButton:hover { background-color: #004494; }";
 
-static const QString BTN_DARK =
-    "QPushButton {"
-    "  background-color: #074282;"
-    "  color: white;"
-    "  font-weight: bold;"
-    "  padding: 8px 16px;"
-    "  border-radius: 4px;"
-    "  border: none;"
-    "  font-size: 10pt;"
-    "}"
-    "QPushButton:hover { background-color: #003366; }";
 
-static const QString BTN_DANGER =
-    "QPushButton {"
-    "  background-color: #c0392b;"
-    "  color: white;"
-    "  font-weight: bold;"
-    "  padding: 8px 16px;"
-    "  border-radius: 4px;"
-    "  border: none;"
-    "  font-size: 10pt;"
-    "}"
-    "QPushButton:hover { background-color: #a93226; }";
 
 // ─────────────────────────────────────────────────────────────────────────
 
@@ -87,7 +54,7 @@ GeneralLedgerWidget::GeneralLedgerWidget(QWidget *parent)
 }
 
 void GeneralLedgerWidget::setupUI() {
-    QVBoxLayout *mainLayout = new QVBoxLayout(this);
+    QVBoxLayout *mainLayout = UiHelpers::scrollableLayout(this);
     mainLayout->setContentsMargins(15, 15, 15, 15);
     mainLayout->setSpacing(12);
 
@@ -193,7 +160,14 @@ void GeneralLedgerWidget::setupInputForm(QVBoxLayout *layout) {
 
     grid->addWidget(new QLabel("IC Code:"), 0, 4);
     comboCode = new QComboBox;
-    comboCode->addItems({"", "RF", "RD", "SD", "LN", "LD"});
+    comboCode->addItems({"", "RD", "RF", "RS", "RN", "NP", "GA", "DU", "DQ",
+                         "SD", "SF", "SN", "LN", "LD", "LA", "LE", "EU", "EQ", "TU", "TW"});
+    // Picking a code fills in the transaction type.
+    connect(comboCode, &QComboBox::currentTextChanged, [this](const QString &code) {
+        const QString c = code.left(2).toUpper();
+        if (DatabaseManager::isIncreaseCode(c) || DatabaseManager::isDecreaseCode(c))
+            comboType->setCurrentText(DatabaseManager::ledgerTypeForCode(c));
+    });
     comboCode->setEditable(true);
     grid->addWidget(comboCode, 0, 5);
 
@@ -223,8 +197,8 @@ void GeneralLedgerWidget::setupInputForm(QVBoxLayout *layout) {
 
     // Row 2: Items | Isotope label+spin | Buttons
     grid->addWidget(new QLabel("Items (if applicable):"), 2, 0);
-    QDoubleSpinBox *spinItems = new QDoubleSpinBox;
-    spinItems->setRange(0, 1000);
+    spinItems = new QDoubleSpinBox;
+    spinItems->setRange(0, 100000);
     spinItems->setDecimals(0);
     spinItems->setObjectName("spinItems");
     grid->addWidget(spinItems, 2, 1);
@@ -255,32 +229,18 @@ void GeneralLedgerWidget::setupInputForm(QVBoxLayout *layout) {
         }
     });
 
-    // Buttons — right-aligned
-    QHBoxLayout *btnLayout = new QHBoxLayout;
-    btnLayout->setSpacing(8);
-    btnLayout->addStretch();
-
-    QPushButton *btnAdd = new QPushButton("Add Entry");
-    btnAdd->setStyleSheet(BTN_PRIMARY); btnAdd->setMinimumHeight(32);
-    btnAdd->setProperty(Theme::WRITE_PROPERTY, true);
-    connect(btnAdd, &QPushButton::clicked, this, &GeneralLedgerWidget::addEntry);
-
-    QPushButton *btnExport = new QPushButton("Export PDF");
-    btnExport->setStyleSheet(BTN_DARK); btnExport->setMinimumHeight(32);
-    connect(btnExport, &QPushButton::clicked, this, &GeneralLedgerWidget::exportPDF);
-
-    QPushButton *btnDel = new QPushButton("Delete Selected");
-    btnDel->setStyleSheet(BTN_DANGER); btnDel->setMinimumHeight(32);
-    btnDel->setProperty(Theme::WRITE_PROPERTY, true);
-    connect(btnDel, &QPushButton::clicked, this, &GeneralLedgerWidget::deleteEntry);
-
-    btnLayout->addWidget(btnAdd);
-    btnLayout->addWidget(btnExport);
-    btnLayout->addWidget(btnDel);
-
-    grid->addLayout(btnLayout, 2, 4, 1, 2);
-
     layout->addWidget(grp);
+
+    buttons = UiHelpers::makeRecordButtons();
+    connect(buttons.add, &QPushButton::clicked, this, &GeneralLedgerWidget::addEntry);
+    connect(buttons.save, &QPushButton::clicked, this, &GeneralLedgerWidget::saveChanges);
+    connect(buttons.clear, &QPushButton::clicked, this, &GeneralLedgerWidget::clearForm);
+    connect(buttons.exportPdf, &QPushButton::clicked, this, &GeneralLedgerWidget::exportPDF);
+    connect(buttons.remove, &QPushButton::clicked, this, &GeneralLedgerWidget::deleteEntry);
+    layout->addLayout(buttons.layout);
+    layout->addWidget(UiHelpers::derivedNote(
+        "Lines shaded grey are posted automatically from the Inventory Change Report (2.3); change them "
+        "there. Enter here only what the ICR does not contain, such as the opening balance (PIL)."));
 }
 
 void GeneralLedgerWidget::setupComplexTable(QVBoxLayout *layout) {
@@ -288,7 +248,7 @@ void GeneralLedgerWidget::setupComplexTable(QVBoxLayout *layout) {
     table->setColumnCount(16);
     table->verticalHeader()->setVisible(false);
     table->horizontalHeader()->setVisible(false);
-    table->setAlternatingRowColors(true);
+    table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICR
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setStyleSheet(
@@ -335,47 +295,105 @@ void GeneralLedgerWidget::setupComplexTable(QVBoxLayout *layout) {
     table->setColumnWidth(3, 60);
     table->setColumnWidth(4, 50);
 
-    layout->addWidget(table);
+    table->setMinimumHeight(280);
+    connect(table, &QTableWidget::itemSelectionChanged, this, &GeneralLedgerWidget::loadSelected);
+    layout->addWidget(table, 1);
 }
 
 // ─────────────────────────────────────────────────────────────────────────
 // DATA OPERATIONS
 // ─────────────────────────────────────────────────────────────────────────
 
-void GeneralLedgerWidget::addEntry() {
+bool GeneralLedgerWidget::formData(QMap<QString, QVariant> &data) {
     if (comboType->currentText().isEmpty()) {
         QMessageBox::warning(this, "Input Error", "Select the transaction type.");
-        return;
+        return false;
     }
-    QMap<QString, QVariant> data;
-    data["date"]       = dateEdit->text();
-    data["ref"]        = txtRef->text();
-    data["type"]       = comboType->currentText();
+    data["date"]        = dateEdit->date().toString("yyyy-MM-dd");
+    data["ref"]         = txtRef->text();
+    data["type"]        = comboType->currentText();
     data["u_weight"]    = spinElem->value();
-data["u235_weight"] = spinIso->value();
-data["code"]        = comboCode->currentText().isEmpty()
-                      ? comboElem->currentText().left(1)  // auto-fill code from element
-                      : comboCode->currentText();
+    data["u235_weight"] = spinIso->value();
+    data["code"]        = comboCode->currentText().isEmpty()
+                          ? comboElem->currentText().left(1)  // auto-fill code from element
+                          : comboCode->currentText();
+    data["items"]       = static_cast<int>(spinItems->value());
+    return true;
+}
 
-    QDoubleSpinBox *spinItems = this->findChild<QDoubleSpinBox*>("spinItems");
-    data["items"] = spinItems ? (int)spinItems->value() : 0;
-
+void GeneralLedgerWidget::addEntry() {
+    QMap<QString, QVariant> data;
+    if (!formData(data)) return;
     if (DatabaseManager::instance().addManualLedgerEntry(data)) {
+        clearForm();
         refreshData();
         emit dataChanged();
-        txtRef->clear();
-        spinElem->setValue(0);
-        spinIso->setValue(0);
-        if (spinItems) spinItems->setValue(0);
     } else {
         QMessageBox::critical(this, "Error", "Failed to save the ledger entry.");
     }
 }
 
+void GeneralLedgerWidget::saveChanges() {
+    if (editingId <= 0) {
+        QMessageBox::warning(this, "Select Entry", "Select a ledger line in the table to change it.");
+        return;
+    }
+    QMap<QString, QVariant> data;
+    if (!formData(data)) return;
+    if (!ReauthDialog::confirm(this, "Change General Ledger entry " + txtRef->text())) return;
+    if (DatabaseManager::instance().updateManualLedgerEntry(editingId, data)) {
+        clearForm();
+        refreshData();
+        emit dataChanged();
+    } else {
+        QMessageBox::critical(this, "Error", "Failed to save the changes.");
+    }
+}
+
+void GeneralLedgerWidget::loadSelected() {
+    const int row = table->currentRow();
+    if (row < 3 || !table->item(row, 1) || table->selectedItems().isEmpty()) return;
+    const int id = table->item(row, 1)->data(Qt::UserRole).toInt();
+    const QVariantMap r = DatabaseManager::instance().getRow("manual_ledger", id);
+    if (r.isEmpty()) return;
+    editingId = id;
+    dateEdit->setDate(QDate::fromString(r["date"].toString(), "yyyy-MM-dd"));
+    txtRef->setText(r["ref"].toString());
+    const QString code = r["code"].toString();
+    const int ci = comboCode->findText(code);
+    comboCode->blockSignals(true);
+    if (ci >= 0) comboCode->setCurrentIndex(ci); else comboCode->setEditText(code);
+    comboCode->blockSignals(false);
+    comboType->setCurrentText(r["type"].toString());
+    spinElem->setValue(r["u_weight"].toDouble());
+    spinIso->setValue(r["u235_weight"].toDouble());
+    spinItems->setValue(r["items"].toInt());
+    UiHelpers::setEditing(buttons, id, QString("ledger line %1").arg(table->item(row, 0)->text()),
+                          !r.value("source").toString().isEmpty());
+}
+
+void GeneralLedgerWidget::clearForm() {
+    editingId = 0;
+    table->blockSignals(true);
+    table->clearSelection();
+    table->setCurrentItem(nullptr);
+    table->blockSignals(false);
+    dateEdit->setDate(QDate::currentDate());
+    txtRef->clear();
+    comboCode->blockSignals(true);
+    comboCode->setCurrentIndex(0);
+    comboCode->blockSignals(false);
+    comboType->setCurrentIndex(0);
+    spinElem->setValue(0);
+    spinIso->setValue(0);
+    spinItems->setValue(0);
+    UiHelpers::setEditing(buttons, 0);
+}
+
 void GeneralLedgerWidget::deleteEntry() {
     int row = table->currentRow();
 
-    if (row < 3) {
+    if (row < 3 || editingId <= 0) {
         QMessageBox::warning(this, "Selection Error",
             "Please select a data row to delete (not the headers).");
         return;
@@ -386,12 +404,18 @@ void GeneralLedgerWidget::deleteEntry() {
 
     int id = item->data(Qt::UserRole).toInt();
     if (id == 0) return;
+    if (!DatabaseManager::instance().derivedSource("manual_ledger", id).isEmpty()) {
+        QMessageBox::information(this, "Posted from the ICR",
+            "This line is posted from the Inventory Change Report (2.3). Delete or change it there.");
+        return;
+    }
 
     if (QMessageBox::question(this, "Confirm Deletion",
             "Are you sure you want to delete this ledger entry?\nThis action cannot be undone.",
             QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
         if (!ReauthDialog::confirm(this, "Delete General Ledger line " + table->item(row, 0)->text())) return;
         if (DatabaseManager::instance().deleteManualLedgerEntry(id)) {
+            clearForm();
             refreshData();
             emit dataChanged();
         } else {
@@ -401,7 +425,9 @@ void GeneralLedgerWidget::deleteEntry() {
 }
 
 void GeneralLedgerWidget::refreshData() {
+    table->blockSignals(true);
     table->setRowCount(3);
+    int reselect = -1;
     balU = 0; balU235 = 0; balItems = 0; lineCounter = 1;
 
     QSqlQuery q = DatabaseManager::instance().getManualLedgerEntries();
@@ -414,6 +440,7 @@ void GeneralLedgerWidget::refreshData() {
         double  u     = q.value("u_weight").toDouble();
         double  u235  = q.value("u235_weight").toDouble();
         int     items = q.value("items").toInt();
+        if (dbID == editingId) reselect = r;
 
         if      (type == "Receipt")                                 { balU += u; balU235 += u235; balItems += items; }
         else if (type == "Shipment")                                { balU -= u; balU235 -= u235; balItems -= items; }
@@ -458,7 +485,17 @@ void GeneralLedgerWidget::refreshData() {
         b3->setBackground(QColor("#e8f5e9"));
         b3->setTextAlignment(Qt::AlignCenter);
         table->setItem(r, 15, b3);
+        if (!q.value("source").toString().isEmpty())
+            for (int c = 0; c <= 12; ++c) {
+                QTableWidgetItem *it = table->item(r, c);
+                if (!it) { it = new QTableWidgetItem; table->setItem(r, c, it); }
+                it->setBackground(QColor("#ecf0f1"));
+                it->setToolTip("Posted from the ICR (2.3): change it there");
+            }
     }
+    if (reselect >= 0) table->selectRow(reselect);
+    else if (editingId > 0) { editingId = 0; UiHelpers::setEditing(buttons, 0); }
+    table->blockSignals(false);
 }
 
 void GeneralLedgerWidget::exportPDF() {
