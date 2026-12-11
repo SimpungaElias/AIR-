@@ -55,7 +55,8 @@ struct Obligation {
 enum class ObligationStatus { Submitted, Overdue, DueSoon, Upcoming };
 
 QList<Obligation> obligationsForYear(int year);
-QList<Obligation> upcomingObligations(const QDate &from, int count);
+// 'agreement' limits the list to SQP, CSA or AP obligations; empty means all.
+QList<Obligation> upcomingObligations(const QDate &from, int count, const QString &agreement = QString());
 ObligationStatus statusOf(const Obligation &o, const QDate &today = QDate::currentDate());
 QString statusText(ObligationStatus s);
 

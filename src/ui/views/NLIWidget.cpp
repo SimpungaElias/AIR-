@@ -23,18 +23,6 @@ static const QString GB_STYLE =
     "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left;"
     "  left: 12px; top: 4px; padding: 0px 4px; background-color: transparent; color: #003366; }";
 
-static const QString BTN_PRIMARY =
-    "QPushButton { background-color: #0056b3; color: white; font-weight: bold;"
-    "  padding: 8px 16px; border-radius: 4px; border: none; font-size: 10pt; }"
-    "QPushButton:hover { background-color: #004494; }";
-static const QString BTN_DARK =
-    "QPushButton { background-color: #074282; color: white; font-weight: bold;"
-    "  padding: 8px 16px; border-radius: 4px; border: none; font-size: 10pt; }"
-    "QPushButton:hover { background-color: #003366; }";
-static const QString BTN_DANGER =
-    "QPushButton { background-color: #c0392b; color: white; font-weight: bold;"
-    "  padding: 8px 16px; border-radius: 4px; border: none; font-size: 10pt; }"
-    "QPushButton:hover { background-color: #a93226; }";
 
 
 NLIWidget::NLIWidget(QWidget *parent) : QWidget(parent), lineCounter(1) {
@@ -42,7 +30,7 @@ NLIWidget::NLIWidget(QWidget *parent) : QWidget(parent), lineCounter(1) {
 }
 
 void NLIWidget::setupUI() {
-    QVBoxLayout *mainLayout = new QVBoxLayout(this);
+    QVBoxLayout *mainLayout = UiHelpers::scrollableLayout(this);
     mainLayout->setContentsMargins(15,15,15,15); mainLayout->setSpacing(12);
     QLabel *title = new QLabel("<h2>2.6 &nbsp;Nuclear Loss Items (NLI)</h2>");
     title->setStyleSheet("color: #003366;"); mainLayout->addWidget(title);
@@ -156,19 +144,18 @@ void NLIWidget::setupInputForm(QVBoxLayout *layout) {
     spinPWeight = new QDoubleSpinBox; spinPWeight->setRange(0,100000); spinPWeight->setDecimals(3);
     grid->addWidget(spinPWeight, 2, 5);
 
-    // Row 3: Buttons
-    QHBoxLayout *btnLay = new QHBoxLayout; btnLay->setSpacing(8); btnLay->addStretch();
-    QPushButton *btnAdd = new QPushButton("Add Entry"); btnAdd->setStyleSheet(BTN_PRIMARY); btnAdd->setMinimumHeight(32);
-    btnAdd->setProperty(Theme::WRITE_PROPERTY, true);
-    QPushButton *btnExport = new QPushButton("Export PDF"); btnExport->setStyleSheet(BTN_DARK); btnExport->setMinimumHeight(32);
-    QPushButton *btnDelete = new QPushButton("Delete Selected"); btnDelete->setStyleSheet(BTN_DANGER); btnDelete->setMinimumHeight(32);
-    btnDelete->setProperty(Theme::WRITE_PROPERTY, true);
-    connect(btnAdd, &QPushButton::clicked, this, &NLIWidget::addEntry);
-    connect(btnExport, &QPushButton::clicked, this, &NLIWidget::exportPDF);
-    connect(btnDelete, &QPushButton::clicked, this, &NLIWidget::deleteEntry);
-    btnLay->addWidget(btnAdd); btnLay->addWidget(btnExport); btnLay->addWidget(btnDelete);
-    grid->addLayout(btnLay, 3, 0, 1, 6);
     layout->addWidget(grp);
+
+    buttons = UiHelpers::makeRecordButtons();
+    connect(buttons.add, &QPushButton::clicked, this, &NLIWidget::addEntry);
+    connect(buttons.save, &QPushButton::clicked, this, &NLIWidget::saveChanges);
+    connect(buttons.clear, &QPushButton::clicked, this, &NLIWidget::clearForm);
+    connect(buttons.exportPdf, &QPushButton::clicked, this, &NLIWidget::exportPDF);
+    connect(buttons.remove, &QPushButton::clicked, this, &NLIWidget::deleteEntry);
+    layout->addLayout(buttons.layout);
+    layout->addWidget(UiHelpers::derivedNote(
+        "Lines shaded grey are generated automatically from the losses (LN, LD, LA) recorded in the "
+        "Inventory Change Report (2.3); change them there. Enter here only losses not reported in the ICR."));
 }
 
 void NLIWidget::setupTable(QVBoxLayout *layout) {
@@ -178,20 +165,25 @@ void NLIWidget::setupTable(QVBoxLayout *layout) {
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table->verticalHeader()->setVisible(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table->setAlternatingRowColors(true);
+    table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICR
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setStyleSheet("QHeaderView::section { background-color:#f0f0f0; font-weight:bold;"
         "border:1px solid #ccc; padding:4px; color:#003366; }"
         "QTableWidget { border:1px solid #003366; gridline-color:#e0e0e0; }");
-    layout->addWidget(table);
+    table->setMinimumHeight(240);
+    connect(table, &QTableWidget::itemSelectionChanged, this, &NLIWidget::loadSelected);
+    layout->addWidget(table, 1);
 }
 
 void NLIWidget::loadData() {
+    table->blockSignals(true);
     table->setRowCount(0); lineCounter = 1;
+    int reselect = -1;
     QSqlQuery q = DatabaseManager::instance().getNLIEntries();
     while (q.next()) {
         int r = table->rowCount(); table->insertRow(r);
         int dbID = q.value("id").toInt();
+        if (dbID == editingId) reselect = r;
         QTableWidgetItem *itemLine = new QTableWidgetItem(QString::number(lineCounter++));
         itemLine->setData(Qt::UserRole, dbID); table->setItem(r,0,itemLine);
         table->setItem(r,1,new QTableWidgetItem(q.value("batch").toString()));
@@ -203,16 +195,17 @@ void NLIWidget::loadData() {
         table->setItem(r,7,new QTableWidgetItem(QString::number(q.value("u_iso_weight").toDouble(),'f',3)));
         table->setItem(r,8,new QTableWidgetItem(q.value("p_elem_code").toString()));
         table->setItem(r,9,new QTableWidgetItem(QString::number(q.value("p_weight").toDouble(),'f',3)));
+        if (!q.value("source").toString().isEmpty())
+            UiHelpers::shadeDerivedRow(table, r, "Generated from the ICR (2.3): change it there");
     }
+    if (reselect >= 0) table->selectRow(reselect);
+    else if (editingId > 0) { editingId = 0; UiHelpers::setEditing(buttons, 0); }
+    table->blockSignals(false);
 }
 
-void NLIWidget::addEntry() {
-    if (txtBatch->text().trimmed().isEmpty()) {
-        QMessageBox::warning(this, "Input Error", "Batch Identity is required.");
-        return;
-    }
+QMap<QString, QVariant> NLIWidget::formData() const {
     QMap<QString,QVariant> data;
-    data["batch"]        = txtBatch->text();
+    data["batch"]        = txtBatch->text().trimmed();
     data["items"]        = spinItems->value();
     data["code"]         = comboCode->currentText();
     data["u_elem_code"]  = txtUElemCode->text();
@@ -221,19 +214,80 @@ void NLIWidget::addEntry() {
     data["u_iso_weight"] = spinUIsoWeight->value();
     data["p_elem_code"]  = txtPElemCode->text();
     data["p_weight"]     = spinPWeight->value();
-    if (DatabaseManager::instance().addNLIEntry(data)) {
-        loadData(); txtBatch->clear();
-        spinUWeight->setValue(0); spinUIsoWeight->setValue(0); spinPWeight->setValue(0);
+    return data;
+}
+
+void NLIWidget::addEntry() {
+    if (txtBatch->text().trimmed().isEmpty()) {
+        QMessageBox::warning(this, "Input Error", "Batch Identity is required.");
+        return;
+    }
+    if (DatabaseManager::instance().addNLIEntry(formData())) {
+        clearForm();
+        loadData();
     } else QMessageBox::critical(this,"Error","Failed to save entry to database.");
+}
+
+void NLIWidget::saveChanges() {
+    if (editingId <= 0) { QMessageBox::warning(this,"Select Item","Select a loss entry in the list to change it."); return; }
+    if (txtBatch->text().trimmed().isEmpty()) {
+        QMessageBox::warning(this, "Input Error", "Batch Identity is required.");
+        return;
+    }
+    if (!ReauthDialog::confirm(this, "Change nuclear loss entry " + txtBatch->text())) return;
+    if (DatabaseManager::instance().updateNLIEntry(editingId, formData())) {
+        clearForm();
+        loadData();
+    } else QMessageBox::critical(this,"Error","Failed to save the changes.");
+}
+
+void NLIWidget::loadSelected() {
+    const int row = table->currentRow();
+    if (row < 0 || !table->item(row, 0) || table->selectedItems().isEmpty()) return;
+    const int id = table->item(row, 0)->data(Qt::UserRole).toInt();
+    const QVariantMap r = DatabaseManager::instance().getRow("nli_manual", id);
+    if (r.isEmpty()) return;
+    editingId = id;
+    txtBatch->setText(r["batch"].toString());
+    spinItems->setValue(r["items"].toInt());
+    const int c = comboCode->findText(r["code"].toString());
+    if (c >= 0) comboCode->setCurrentIndex(c);
+    txtUElemCode->setText(r["u_elem_code"].toString());
+    txtUIsoCode->setText(r["u_iso_code"].toString());
+    spinUWeight->setValue(r["u_weight"].toDouble());
+    spinUIsoWeight->setValue(r["u_iso_weight"].toDouble());
+    txtPElemCode->setText(r["p_elem_code"].toString());
+    spinPWeight->setValue(r["p_weight"].toDouble());
+    UiHelpers::setEditing(buttons, id, QString("loss line %1").arg(table->item(row, 0)->text()),
+                          !r.value("source").toString().isEmpty());
+}
+
+void NLIWidget::clearForm() {
+    editingId = 0;
+    table->blockSignals(true);
+    table->clearSelection();
+    table->setCurrentItem(nullptr);
+    table->blockSignals(false);
+    txtBatch->clear();
+    spinItems->setValue(1);
+    comboCode->setCurrentIndex(0);
+    txtUElemCode->setText("E"); txtUIsoCode->setText("G"); txtPElemCode->setText("P");
+    spinUWeight->setValue(0); spinUIsoWeight->setValue(0); spinPWeight->setValue(0);
+    UiHelpers::setEditing(buttons, 0);
 }
 
 void NLIWidget::deleteEntry() {
     int row = table->currentRow();
-    if (row < 0) { QMessageBox::warning(this,"Select Item","Please select a row to delete."); return; }
+    if (row < 0 || editingId <= 0) { QMessageBox::warning(this,"Select Item","Please select a row to delete."); return; }
     int id = table->item(row,0)->data(Qt::UserRole).toInt();
+    if (!DatabaseManager::instance().derivedSource("nli_manual", id).isEmpty()) {
+        QMessageBox::information(this, "Generated from the ICR",
+            "This loss is generated from the Inventory Change Report (2.3). Delete or change it there.");
+        return;
+    }
     if (QMessageBox::question(this,"Confirm","Delete this nuclear loss entry?",QMessageBox::Yes|QMessageBox::No)==QMessageBox::Yes) {
         if (!ReauthDialog::confirm(this, "Delete nuclear loss entry " + table->item(row,1)->text())) return;
-        if (DatabaseManager::instance().deleteNLIEntry(id)) loadData();
+        if (DatabaseManager::instance().deleteNLIEntry(id)) { clearForm(); loadData(); }
         else QMessageBox::critical(this,"Error","Failed to delete entry from database.");
     }
 }

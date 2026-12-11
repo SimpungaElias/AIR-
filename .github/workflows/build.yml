@@ -49,7 +49,7 @@ jobs:
         echo -e "[Desktop Entry]\nName=AIR NMAC System\nExec=AIR\nIcon=air\nType=Application\nCategories=Utility;" > AppDir/AIR.desktop
         cp icons/air.png AppDir/
 
-        export VERSION=2.0.0
+        export VERSION=2.1.0
 
         # Run the tool on our isolated AppDir container
         ./linuxdeployqt.AppImage AppDir/usr/bin/AIR -unsupported-allow-new-glibc -appimage

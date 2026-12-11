@@ -71,7 +71,7 @@ void UserDatabaseManager::initTables() {
 }
 
 // Converts databases created by earlier versions:
-//   - role names Administrator / Read-Write / Read-Only → Admin / Operator / Inspector
+//   - role names Administrator / Read-Write (or Operator) / Read-Only → Admin / CSA Operator / Inspector
 //   - plaintext passwords → salted, iterated SHA-256 hashes
 void UserDatabaseManager::migrateLegacyData() {
     QSqlQuery q(db);

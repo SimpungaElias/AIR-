@@ -272,12 +272,12 @@ QList<Obligation> obligationsForYear(int year) {
     return list;
 }
 
-QList<Obligation> upcomingObligations(const QDate &from, int count) {
+QList<Obligation> upcomingObligations(const QDate &from, int count, const QString &agreement) {
     QList<Obligation> out;
     // Overdue items first (from the previous year as well), then upcoming ones.
     for (int y = from.year() - 1; y <= from.year() + 1 && out.size() < 50; ++y)
         for (const Obligation &o : obligationsForYear(y))
-            if (!o.submitted) out.append(o);
+            if (!o.submitted && (agreement.isEmpty() || o.agreement == agreement)) out.append(o);
     std::sort(out.begin(), out.end(), [](const Obligation &a, const Obligation &b) { return a.due < b.due; });
     QList<Obligation> result;
     for (const Obligation &o : out) {

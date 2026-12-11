@@ -26,18 +26,6 @@ static const QString GB_STYLE =
     "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left;"
     "  left: 12px; top: 4px; padding: 0px 4px; background-color: transparent; color: #003366; }";
 
-static const QString BTN_PRIMARY =
-    "QPushButton { background-color: #0056b3; color: white; font-weight: bold;"
-    "  padding: 8px 16px; border-radius: 4px; border: none; font-size: 10pt; }"
-    "QPushButton:hover { background-color: #004494; }";
-static const QString BTN_DARK =
-    "QPushButton { background-color: #074282; color: white; font-weight: bold;"
-    "  padding: 8px 16px; border-radius: 4px; border: none; font-size: 10pt; }"
-    "QPushButton:hover { background-color: #003366; }";
-static const QString BTN_DANGER =
-    "QPushButton { background-color: #c0392b; color: white; font-weight: bold;"
-    "  padding: 8px 16px; border-radius: 4px; border: none; font-size: 10pt; }"
-    "QPushButton:hover { background-color: #a93226; }";
 static const QString BTN_NEUTRAL =
     "QPushButton { background-color: #ecf0f1; color: #003366; font-weight: bold;"
     "  padding: 8px 16px; border-radius: 4px; border: 1px solid #003366; font-size: 10pt; }"
@@ -49,7 +37,7 @@ LIIWidget::LIIWidget(QWidget *parent) : QWidget(parent), itemCounter(1) {
 }
 
 void LIIWidget::setupUI() {
-    QVBoxLayout *mainLayout = new QVBoxLayout(this);
+    QVBoxLayout *mainLayout = UiHelpers::scrollableLayout(this);
     mainLayout->setContentsMargins(15,15,15,15); mainLayout->setSpacing(12);
     QLabel *title = new QLabel("<h2>2.4 &nbsp;Physical Inventory Listing — List of Inventory Items (LII)</h2>");
     title->setStyleSheet("color: #003366;"); mainLayout->addWidget(title);
@@ -171,18 +159,19 @@ void LIIWidget::setupInputForm(QVBoxLayout *layout) {
     spinBurnup = new QDoubleSpinBox; spinBurnup->setRange(0,100000);
     grid->addWidget(spinBurnup, 3, 1);
 
-    QHBoxLayout *btnLayout = new QHBoxLayout; btnLayout->setSpacing(8);
-    QPushButton *btnAdd = new QPushButton("Add Entry"); btnAdd->setStyleSheet(BTN_PRIMARY); btnAdd->setMinimumHeight(32);
-    btnAdd->setProperty(Theme::WRITE_PROPERTY, true);
-    QPushButton *btnExport = new QPushButton("Export PDF"); btnExport->setStyleSheet(BTN_DARK); btnExport->setMinimumHeight(32);
-    QPushButton *btnDel = new QPushButton("Delete Selected"); btnDel->setStyleSheet(BTN_DANGER); btnDel->setMinimumHeight(32);
-    btnDel->setProperty(Theme::WRITE_PROPERTY, true);
-    connect(btnAdd, &QPushButton::clicked, this, &LIIWidget::addItem);
-    connect(btnExport, &QPushButton::clicked, this, &LIIWidget::exportPDF);
-    connect(btnDel, &QPushButton::clicked, this, &LIIWidget::deleteItem);
-    btnLayout->addWidget(btnAdd); btnLayout->addWidget(btnExport); btnLayout->addWidget(btnDel);
-    grid->addLayout(btnLayout, 3, 4, 1, 2);
     layout->addWidget(grp);
+
+    buttons = UiHelpers::makeRecordButtons();
+    connect(buttons.add, &QPushButton::clicked, this, &LIIWidget::addItem);
+    connect(buttons.save, &QPushButton::clicked, this, &LIIWidget::saveChanges);
+    connect(buttons.clear, &QPushButton::clicked, this, &LIIWidget::clearForm);
+    connect(buttons.exportPdf, &QPushButton::clicked, this, &LIIWidget::exportPDF);
+    connect(buttons.remove, &QPushButton::clicked, this, &LIIWidget::deleteItem);
+    layout->addLayout(buttons.layout);
+    layout->addWidget(UiHelpers::derivedNote(
+        "Lines shaded grey are generated automatically from the Inventory Change Report (2.3): one item "
+        "per batch in stock, with its KMP and quantities. Select one to add its position, material code "
+        "(430) and burnup; quantities change through the ICR."));
 }
 
 void LIIWidget::openMaterialCodeSelector() {
@@ -198,50 +187,122 @@ void LIIWidget::setupTable(QVBoxLayout *layout) {
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table->verticalHeader()->setVisible(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table->setAlternatingRowColors(true);
+    table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICR
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setStyleSheet("QHeaderView::section { background-color:#f0f0f0; font-weight:bold;"
         "border:1px solid #ccc; padding:4px; color:#003366; }"
         "QTableWidget { border:1px solid #003366; gridline-color:#e0e0e0; }");
-    layout->addWidget(table);
+    table->setMinimumHeight(240);
+    connect(table, &QTableWidget::itemSelectionChanged, this, &LIIWidget::loadSelected);
+    layout->addWidget(table, 1);
 }
 
-void LIIWidget::addItem() {
-    if (txtMaterialCode->text().isEmpty()) { QMessageBox::warning(this,"Missing Data","Please select a Material Description Code."); return; }
+QMap<QString, QVariant> LIIWidget::formData() const {
     QMap<QString,QVariant> data;
     data["kmp"]            = comboKMP->currentText();
     data["position"]       = txtPosition->text();
-    data["batch"]          = txtBatch->text();
+    data["batch"]          = txtBatch->text().trimmed();
     data["desc"]           = txtMaterialCode->text();
     data["element"]        = comboElement->currentText().left(1);
     data["weight_elem"]    = spinElem->value();
     data["weight_fissile"] = spinFissile->value();
     data["weight_pu"]      = spinPu->value();
     data["burnup"]         = spinBurnup->value();
-    if (DatabaseManager::instance().addLIIEntry(data)) {
+    return data;
+}
+
+void LIIWidget::addItem() {
+    if (txtMaterialCode->text().isEmpty()) { QMessageBox::warning(this,"Missing Data","Please select a Material Description Code."); return; }
+    if (txtBatch->text().trimmed().isEmpty()) { QMessageBox::warning(this,"Missing Data","Please enter the batch / item identity."); return; }
+    if (DatabaseManager::instance().addLIIEntry(formData())) {
+        clearForm();
         loadData();
-        txtPosition->clear(); txtBatch->clear(); txtMaterialCode->clear();
-        spinElem->setValue(0); spinFissile->setValue(0); spinPu->setValue(0); spinBurnup->setValue(0);
     } else QMessageBox::critical(this,"Error","Failed to save entry to database.");
+}
+
+void LIIWidget::saveChanges() {
+    if (editingId <= 0) { QMessageBox::warning(this,"Select Item","Select an item in the list to change it."); return; }
+    if (!ReauthDialog::confirm(this, "Change inventory item " + txtBatch->text())) return;
+    if (DatabaseManager::instance().updateLIIEntry(editingId, formData())) {
+        clearForm();
+        loadData();
+    } else QMessageBox::critical(this,"Error","Failed to save the changes.");
+}
+
+// Quantities, KMP and batch of an item generated from the ICR follow the ICR.
+void LIIWidget::lockIcrFields(bool locked) {
+    if (!Session::instance().canWrite()) return;   // read-only accounts stay read-only
+    comboKMP->setEnabled(!locked);
+    comboElement->setEnabled(!locked);
+    txtBatch->setReadOnly(locked);
+    for (QDoubleSpinBox *sb : {spinElem, spinFissile, spinPu}) sb->setReadOnly(locked);
+}
+
+void LIIWidget::loadSelected() {
+    const int row = table->currentRow();
+    if (row < 0 || !table->item(row, 0) || table->selectedItems().isEmpty()) return;
+    const int id = table->item(row, 0)->data(Qt::UserRole).toInt();
+    const QVariantMap r = DatabaseManager::instance().getRow("lii_manual", id);
+    if (r.isEmpty()) return;
+    editingId = id;
+    const bool derived = !r.value("source").toString().isEmpty();
+    comboKMP->setEditText(r["kmp"].toString());
+    const int k = comboKMP->findText(r["kmp"].toString());
+    if (k >= 0) comboKMP->setCurrentIndex(k);
+    txtPosition->setText(r["position"].toString());
+    txtBatch->setText(r["batch"].toString());
+    txtMaterialCode->setText(r["desc"].toString());
+    const QString el = r["element"].toString().left(1);
+    for (int i = 0; i < comboElement->count(); ++i)
+        if (comboElement->itemText(i).startsWith(el)) { comboElement->setCurrentIndex(i); break; }
+    spinElem->setValue(r["weight_elem"].toDouble());
+    spinFissile->setValue(r["weight_fissile"].toDouble());
+    spinPu->setValue(r["weight_pu"].toDouble());
+    spinBurnup->setValue(r["burnup"].toDouble());
+    lockIcrFields(derived);
+    UiHelpers::setEditing(buttons, id, QString("item %1%2").arg(r["batch"].toString(),
+                          derived ? " (quantities from the ICR)" : ""));
+}
+
+void LIIWidget::clearForm() {
+    editingId = 0;
+    table->blockSignals(true);
+    table->clearSelection();
+    table->setCurrentItem(nullptr);
+    table->blockSignals(false);
+    txtPosition->clear(); txtBatch->clear(); txtMaterialCode->clear();
+    spinElem->setValue(0); spinFissile->setValue(0); spinPu->setValue(0); spinBurnup->setValue(0);
+    comboElement->setCurrentIndex(0);
+    lockIcrFields(false);
+    UiHelpers::setEditing(buttons, 0);
 }
 
 void LIIWidget::deleteItem() {
     int row = table->currentRow();
-    if (row < 0) { QMessageBox::warning(this,"Select Item","Please select a row to delete."); return; }
+    if (row < 0 || editingId <= 0) { QMessageBox::warning(this,"Select Item","Please select a row to delete."); return; }
     int id = table->item(row,0)->data(Qt::UserRole).toInt();
+    if (!DatabaseManager::instance().derivedSource("lii_manual", id).isEmpty()) {
+        QMessageBox::information(this, "Generated from the ICR",
+            "This item is generated from the Inventory Change Report (2.3). It leaves the list when its "
+            "batch is shipped, lost or otherwise removed in the ICR.");
+        return;
+    }
     if (QMessageBox::question(this,"Confirm","Delete this inventory item?",QMessageBox::Yes|QMessageBox::No)==QMessageBox::Yes) {
         if (!ReauthDialog::confirm(this, "Delete inventory item " + table->item(row,3)->text())) return;
-        if (DatabaseManager::instance().deleteLIIEntry(id)) loadData();
+        if (DatabaseManager::instance().deleteLIIEntry(id)) { clearForm(); loadData(); }
         else QMessageBox::critical(this,"Error","Failed to delete item from database.");
     }
 }
 
 void LIIWidget::loadData() {
+    table->blockSignals(true);
     table->setRowCount(0);
+    int reselect = -1;
     QSqlQuery q = DatabaseManager::instance().getLIIEntries();
     while (q.next()) {
         int r = table->rowCount(); table->insertRow(r);
         int dbID = q.value("id").toInt();
+        if (dbID == editingId) reselect = r;
         QTableWidgetItem *itemKMP = new QTableWidgetItem(q.value("kmp").toString());
         itemKMP->setData(Qt::UserRole, dbID); table->setItem(r,0,itemKMP);
         table->setItem(r,1,new QTableWidgetItem(q.value("position").toString()));
@@ -256,7 +317,12 @@ void LIIWidget::loadData() {
         table->setItem(r,8,new QTableWidgetItem(QString::number(thorium ? wElem : 0.0,'f',2)));
         table->setItem(r,9,new QTableWidgetItem(QString::number(q.value("burnup").toDouble())));
         table->setItem(r,10,new QTableWidgetItem("-"));
+        if (!q.value("source").toString().isEmpty())
+            UiHelpers::shadeDerivedRow(table, r, "Generated from the ICR (2.3): quantities follow the ICR");
     }
+    if (reselect >= 0) table->selectRow(reselect);
+    else if (editingId > 0) { editingId = 0; lockIcrFields(false); UiHelpers::setEditing(buttons, 0); }
+    table->blockSignals(false);
 }
 
 void LIIWidget::exportPDF() {

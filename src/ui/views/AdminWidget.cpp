@@ -35,8 +35,9 @@ void AdminWidget::setupUI() {
 
     QLabel *roles = new QLabel(
         "<b>Admin</b> — full access, including users, backup/restore and settings &nbsp;·&nbsp; "
-        "<b>Operator</b> — read-write: records, declarations and reports &nbsp;·&nbsp; "
-        "<b>Inspector</b> — read-only: view records and audit trail, export reports");
+        "<b>SQP / CSA / AP Operator</b> — read-write, limited to the records, declarations and reports "
+        "of that one agreement &nbsp;·&nbsp; "
+        "<b>Inspector</b> — read-only: view all records, export reports");
     roles->setWordWrap(true);
     roles->setStyleSheet(Theme::SUBTITLE_STYLE);
     mainLayout->addWidget(roles);
@@ -94,9 +95,9 @@ void AdminWidget::setupFormSection(QVBoxLayout *layout) {
 
     comboRole = new QComboBox;
     comboRole->addItems(Roles::all());
-    comboRole->setCurrentText(Roles::Operator);
+    comboRole->setCurrentText(Roles::CsaOperator);
     grid->addWidget(new QLabel("Role:*"), 0, 2); grid->addWidget(comboRole, 0, 3);
-    lblRoleInfo = new QLabel(Roles::describe(Roles::Operator));
+    lblRoleInfo = new QLabel(Roles::describe(Roles::CsaOperator));
     lblRoleInfo->setStyleSheet("font-size: 9pt; color: #666;");
     grid->addWidget(lblRoleInfo, 1, 3);
     connect(comboRole, &QComboBox::currentTextChanged, [this](const QString &r) { lblRoleInfo->setText(Roles::describe(r)); });

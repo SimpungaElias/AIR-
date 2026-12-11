@@ -12,6 +12,9 @@
 #include <QDebug>
 #include <QSqlError>
 #include <QSqlRecord>
+#include <QSettings>
+#include <QSet>
+#include <QPair>
 
 DatabaseManager& DatabaseManager::instance() {
     static DatabaseManager _instance;
@@ -71,6 +74,12 @@ void DatabaseManager::initTables() {
                "FOREIGN KEY(batch_id) REFERENCES batches(id))");
     ensureColumn("history", "weight_iso", "REAL");
     ensureColumn("history", "recorded_by", "TEXT");
+    // Reporting MBA, KMP, shipper/receiver and report number of the ICR line.
+    ensureColumn("history", "mba", "TEXT");
+    ensureColumn("history", "kmp", "TEXT");
+    ensureColumn("history", "to_mba", "TEXT");
+    ensureColumn("history", "from_mba", "TEXT");
+    ensureColumn("history", "report_no", "TEXT");
 
     query.exec("CREATE TABLE IF NOT EXISTS backups ("
                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -105,6 +114,10 @@ void DatabaseManager::initTables() {
                "weight REAL, unit TEXT, fissile REAL, "
                "isotope TEXT, report_no TEXT, signature TEXT)");
 
+    // 'source' marks rows generated from the ICR (empty for rows entered by hand).
+    for (const char *t : {"manual_ledger", "lii_manual", "nli_manual", "mbr_entries"})
+        ensureColumn(t, "source", "TEXT");
+
     // Safeguards records for SQP / CSA / AP operations (signed JSON payload)
     query.exec("CREATE TABLE IF NOT EXISTS sg_records ("
                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -118,16 +131,36 @@ void DatabaseManager::initTables() {
                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
                "ts TEXT, username TEXT, role TEXT, action TEXT, module TEXT, details TEXT, "
                "prev_hash TEXT, hash TEXT)");
+
+    // Schema version 3: GL, PIL, NLI and MBR lines are generated from the ICR.
+    // Post the inventory changes already recorded once, when upgrading.
+    query.exec("PRAGMA user_version");
+    const int version = query.next() ? query.value(0).toInt() : 0;
+    if (version < 3) {
+        db.transaction();
+        syncDerivedFromIcr();
+        db.commit();
+        query.exec("PRAGMA user_version = 3");
+    }
 }
 
 // =========================================================
 // ACCESS CONTROL
 // =========================================================
 
-bool DatabaseManager::requireWrite(const QString &module) {
-    if (Session::instance().canWrite()) return true;
-    logAudit("ACCESS DENIED", module, "Write attempted by a read-only account");
-    qWarning() << "RBAC: write blocked for" << Session::instance().username() << "on" << module;
+bool DatabaseManager::requireWrite(const QString &module, const QVariantMap &payload) {
+    Session &session = Session::instance();
+    if (!session.canWrite()) {
+        logAudit("ACCESS DENIED", module, "Write attempted by a read-only account");
+        qWarning() << "RBAC: write blocked for" << session.username() << "on" << module;
+        return false;
+    }
+    QString agreement = Agreements::forModule(module);
+    if (agreement.isEmpty() && module == "calendar_submission")
+        agreement = Agreements::forObligation(payload.value("obligation_id").toString());
+    if (session.canWriteAgreement(agreement)) return true;
+    logAudit("ACCESS DENIED", module, QString("Write outside the account's agreement (%1)").arg(agreement));
+    qWarning() << "RBAC:" << session.role() << "may not write" << module;
     return false;
 }
 
@@ -224,7 +257,7 @@ QString DatabaseManager::recordSignature(const SafeguardsRecord &r, const QStrin
 }
 
 int DatabaseManager::addRecord(const QString &module, const QVariantMap &payload) {
-    if (!requireWrite(module)) return -1;
+    if (!requireWrite(module, payload)) return -1;
 
     SafeguardsRecord r;
     r.module = module;
@@ -260,7 +293,7 @@ bool DatabaseManager::updateRecord(int id, const QVariantMap &payload) {
     r.module = sel.value(0).toString();
     r.createdBy = sel.value(1).toString();
     r.createdAt = sel.value(2).toString();
-    if (!requireWrite(r.module)) return false;
+    if (!requireWrite(r.module, payload)) return false;
 
     r.updatedBy = Session::instance().username();
     r.updatedAt = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss");
@@ -280,11 +313,12 @@ bool DatabaseManager::updateRecord(int id, const QVariantMap &payload) {
 
 bool DatabaseManager::deleteRecord(int id) {
     QSqlQuery sel(db);
-    sel.prepare("SELECT module FROM sg_records WHERE id = ?");
+    sel.prepare("SELECT module, payload FROM sg_records WHERE id = ?");
     sel.addBindValue(id);
     if (!sel.exec() || !sel.next()) return false;
     const QString module = sel.value(0).toString();
-    if (!requireWrite(module)) return false;
+    const QVariantMap stored = QJsonDocument::fromJson(sel.value(1).toString().toUtf8()).object().toVariantMap();
+    if (!requireWrite(module, stored)) return false;
 
     QSqlQuery q(db);
     q.prepare("DELETE FROM sg_records WHERE id = ?");
@@ -322,10 +356,20 @@ QList<SafeguardsRecord> DatabaseManager::getRecords(const QString &module) {
     return out;
 }
 
-int DatabaseManager::countTamperedRecords() {
+int DatabaseManager::countTamperedRecords(const QString &agreement) {
     int tampered = 0;
-    for (const SafeguardsRecord &r : getRecords(QString()))
-        if (!r.intact) ++tampered;
+    for (const SafeguardsRecord &r : getRecords(QString())) {
+        if (r.intact) continue;
+        if (!agreement.isEmpty()) {
+            QString a = Agreements::forModule(r.module);
+            if (a.isEmpty() && r.module == "calendar_submission")
+                a = Agreements::forObligation(r.payload.value("obligation_id").toString());
+            if (a != agreement) continue;
+        }
+        ++tampered;
+    }
+    // The General Ledger and the MBR belong to the CSA.
+    if (!agreement.isEmpty() && agreement != Agreements::CSA) return tampered;
 
     QSqlQuery gl(db);
     gl.exec("SELECT date, ref, code, type, u_weight, u235_weight, items, signature FROM manual_ledger");
@@ -366,6 +410,16 @@ QStringList DatabaseManager::registeredKMPs()       { return codesFromRegister(*
 
 // =========================================================
 // INVENTORY CHANGE REPORT (ICR)
+//
+// The ICR is the source of the CSA accountancy records. Every change to an
+// ICR line is propagated, in the same transaction, to:
+//   - the General Ledger (one line per ICR line),
+//   - the Nuclear Loss Items (ICR lines with code LN, LD or LA),
+//   - the Physical Inventory Listing (one item per batch with a positive
+//     balance; position, material code and burnup stay as entered),
+//   - the Material Balance Report (totals per change code and element for the
+//     MBR period and MBA).
+// Generated rows carry a 'source' key and can only be changed through the ICR.
 // =========================================================
 
 bool DatabaseManager::isIncreaseCode(const QString &code) {
@@ -378,76 +432,179 @@ bool DatabaseManager::isDecreaseCode(const QString &code) {
     return dec.contains(code.left(2).toUpper());
 }
 
+bool DatabaseManager::isLossCode(const QString &code) {
+    static const QStringList loss = {"LN", "LD", "LA"};
+    return loss.contains(code.left(2).toUpper());
+}
+
+QString DatabaseManager::ledgerTypeForCode(const QString &code) {
+    const QString c = code.left(2).toUpper();
+    if (c == "RD" || c == "RF" || c == "RS" || c == "RN") return QStringLiteral("Receipt");
+    if (c == "SD" || c == "SF" || c == "SN")             return QStringLiteral("Shipment");
+    if (c == "LN")                                        return QStringLiteral("Nuclear Loss");
+    if (isIncreaseCode(c))                                return QStringLiteral("Other Increase");
+    return QStringLiteral("Other Decrease");
+}
+
+QString DatabaseManager::isotopeCodeFor(const QString &element) {
+    const QString e = element.left(1).toUpper();
+    if (e == "E") return QStringLiteral("G");
+    if (e == "N" || e == "D") return QStringLiteral("C");
+    if (e == "T") return QStringLiteral("T");
+    return QString();
+}
+
+QString DatabaseManager::derivedSource(const QString &table, int id) {
+    static const QStringList allowed = {"manual_ledger", "mbr_entries", "nli_manual", "lii_manual"};
+    if (!allowed.contains(table)) return QString();
+    QSqlQuery q(db);
+    q.prepare(QString("SELECT source FROM %1 WHERE id = ?").arg(table));
+    q.addBindValue(id);
+    if (q.exec() && q.next()) return q.value(0).toString();
+    return QString();
+}
+
+QVariantMap DatabaseManager::getRow(const QString &table, int id) {
+    static const QStringList allowed = {"manual_ledger", "mbr_entries", "nli_manual", "lii_manual"};
+    QVariantMap out;
+    if (!allowed.contains(table)) return out;
+    QSqlQuery q(db);
+    q.prepare(QString("SELECT * FROM %1 WHERE id = ?").arg(table));
+    q.addBindValue(id);
+    if (q.exec() && q.next()) {
+        const QSqlRecord rec = q.record();
+        for (int i = 0; i < rec.count(); ++i) out.insert(rec.fieldName(i), q.value(i));
+    }
+    return out;
+}
+
+QVariantMap DatabaseManager::getInventoryChange(int id) {
+    QVariantMap out;
+    QSqlQuery q(db);
+    q.prepare("SELECT h.id, h.record_date, h.change_type, h.items_count, h.increase_u, h.decrease_u, "
+              "COALESCE(h.weight_iso, 0) AS weight_iso, h.mba, h.report_no, h.to_mba, h.from_mba, "
+              "COALESCE(NULLIF(h.kmp, ''), b.kmp) AS kmp, b.batch_number, b.element, b.physical_form "
+              "FROM history h JOIN batches b ON h.batch_id = b.id WHERE h.id = ?");
+    q.addBindValue(id);
+    if (q.exec() && q.next()) {
+        const QSqlRecord rec = q.record();
+        for (int i = 0; i < rec.count(); ++i) out.insert(rec.fieldName(i), q.value(i));
+    }
+    return out;
+}
+
+int DatabaseManager::findOrCreateBatch(const QMap<QString, QVariant> &data, bool decrease) {
+    QSqlQuery find(db);
+    find.prepare("SELECT id FROM batches WHERE batch_number = ?");
+    find.addBindValue(data["batch_number"].toString().trimmed());
+    if (find.exec() && find.next()) {
+        const int id = find.value(0).toInt();
+        // Keep the batch description current with its latest inventory change.
+        QSqlQuery up(db);
+        up.prepare("UPDATE batches SET element = COALESCE(NULLIF(?, ''), element), "
+                   "physical_form = COALESCE(NULLIF(?, ''), physical_form), "
+                   "kmp = COALESCE(NULLIF(?, ''), kmp) WHERE id = ?");
+        up.addBindValue(data["element"].toString());
+        up.addBindValue(data["physical_form"].toString());
+        up.addBindValue(data["kmp"].toString());
+        up.addBindValue(id);
+        up.exec();
+        return id;
+    }
+    QSqlQuery ins(db);
+    ins.prepare("INSERT INTO batches (batch_number, mba, kmp, building, room, "
+                "physical_form, chemical_form, element, weight_u, weight_u235, "
+                "unit, manufacturer, insertion_date, status) "
+                "VALUES (:bn, :mba, :kmp, :bldg, :room, :pf, :cf, :el, "
+                ":wu, :wu235, :unit, :mfg, :date, 'Active')");
+    ins.bindValue(":bn", data["batch_number"].toString().trimmed());
+    ins.bindValue(":mba", data.value("mba").toString().isEmpty()
+                          ? (decrease ? data["from_mba"] : data["to_mba"]) : data["mba"]);
+    ins.bindValue(":kmp", data["kmp"]);
+    ins.bindValue(":bldg", data["building"]);
+    ins.bindValue(":room", data["room"]);
+    ins.bindValue(":pf", data["physical_form"]);
+    ins.bindValue(":cf", data["chemical_form"]);
+    ins.bindValue(":el", data["element"]);
+    ins.bindValue(":wu", data["weight_u"].toDouble());
+    ins.bindValue(":wu235", data["weight_u235"].toDouble());
+    ins.bindValue(":unit", data["unit"]);
+    ins.bindValue(":mfg", data["manufacturer"]);
+    ins.bindValue(":date", data["date"]);
+    if (!ins.exec()) return -1;
+    return ins.lastInsertId().toInt();
+}
+
+// Writes the history columns shared by insert and update.
+static void bindHistory(QSqlQuery &h, int batchId, const QMap<QString, QVariant> &data) {
+    const QString code = data["change_code"].toString().left(2).toUpper();
+    const bool decrease = DatabaseManager::isDecreaseCode(code);
+    const double weight = data["weight_u"].toDouble();
+    h.addBindValue(batchId);
+    h.addBindValue(code);
+    h.addBindValue(data["element"].toString().left(1).toUpper());
+    h.addBindValue(data["count"].toInt());
+    h.addBindValue(decrease ? 0.0 : weight);
+    h.addBindValue(decrease ? weight : 0.0);
+    h.addBindValue(data["weight_u235"].toDouble());
+    h.addBindValue(data["date"]);
+    h.addBindValue(decrease ? "To " + data["to_mba"].toString() : "From " + data["from_mba"].toString());
+    h.addBindValue(data.value("mba").toString());
+    h.addBindValue(data.value("kmp").toString());
+    h.addBindValue(data.value("to_mba").toString());
+    h.addBindValue(data.value("from_mba").toString());
+    h.addBindValue(data.value("report_no").toString());
+}
+
 bool DatabaseManager::registerInventoryChange(const QMap<QString, QVariant> &data) {
     if (!requireWrite("ICR")) return false;
 
     const QString code = data["change_code"].toString().left(2).toUpper();
     const bool decrease = isDecreaseCode(code);
-    const double weight = data["weight_u"].toDouble();
-    const double iso = data["weight_u235"].toDouble();
 
     db.transaction();
-
-    // Re-use the batch if it already exists (a batch can have many changes).
-    int batchId = -1;
-    QSqlQuery find(db);
-    find.prepare("SELECT id FROM batches WHERE batch_number = ?");
-    find.addBindValue(data["batch_number"]);
-    if (find.exec() && find.next()) {
-        batchId = find.value(0).toInt();
-    } else {
-        QSqlQuery ins(db);
-        ins.prepare("INSERT INTO batches (batch_number, mba, kmp, building, room, "
-                    "physical_form, chemical_form, element, weight_u, weight_u235, "
-                    "unit, manufacturer, insertion_date, status) "
-                    "VALUES (:bn, :mba, :kmp, :bldg, :room, :pf, :cf, :el, "
-                    ":wu, :wu235, :unit, :mfg, :date, 'Active')");
-        ins.bindValue(":bn", data["batch_number"]);
-        ins.bindValue(":mba", decrease ? data["from_mba"] : data["to_mba"]);
-        ins.bindValue(":kmp", data["kmp"]);
-        ins.bindValue(":bldg", data["building"]);
-        ins.bindValue(":room", data["room"]);
-        ins.bindValue(":pf", data["physical_form"]);
-        ins.bindValue(":cf", data["chemical_form"]);
-        ins.bindValue(":el", data["element"]);
-        ins.bindValue(":wu", weight);
-        ins.bindValue(":wu235", iso);
-        ins.bindValue(":unit", data["unit"]);
-        ins.bindValue(":mfg", data["manufacturer"]);
-        ins.bindValue(":date", data["date"]);
-        if (!ins.exec()) { db.rollback(); return false; }
-        batchId = ins.lastInsertId().toInt();
-    }
+    const int batchId = findOrCreateBatch(data, decrease);
+    if (batchId < 0) { db.rollback(); return false; }
 
     QSqlQuery h(db);
     h.prepare("INSERT INTO history (batch_id, change_type, element_code, items_count, increase_u, decrease_u, "
-              "weight_iso, record_date, description, recorded_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-    h.addBindValue(batchId);
-    h.addBindValue(code);
-    h.addBindValue(data["element"].toString().left(1));
-    h.addBindValue(data["count"]);
-    h.addBindValue(decrease ? 0.0 : weight);
-    h.addBindValue(decrease ? weight : 0.0);
-    h.addBindValue(iso);
-    h.addBindValue(data["date"]);
-    h.addBindValue(decrease ? "To " + data["to_mba"].toString() : "From " + data["from_mba"].toString());
+              "weight_iso, record_date, description, mba, kmp, to_mba, from_mba, report_no, recorded_by) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    bindHistory(h, batchId, data);
     h.addBindValue(Session::instance().username());
     if (!h.exec()) { db.rollback(); return false; }
 
-    if (decrease) {
-        QSqlQuery st(db);
-        st.prepare("UPDATE batches SET status = CASE WHEN "
-                   "(SELECT COALESCE(SUM(increase_u),0) - COALESCE(SUM(decrease_u),0) FROM history WHERE batch_id = ?) <= 0 "
-                   "THEN 'Closed' ELSE 'Active' END WHERE id = ?");
-        st.addBindValue(batchId);
-        st.addBindValue(batchId);
-        st.exec();
-    }
-
+    syncDerivedFromIcr();
     db.commit();
-    logAudit("CREATE", "ICR", QString("%1 %2 batch %3, %4 g")
+    logAudit("CREATE", "ICR", QString("%1 %2 batch %3, %4 g (GL, PIL, MBR%5 updated)")
              .arg(code, decrease ? "decrease" : "increase", data["batch_number"].toString())
-             .arg(weight, 0, 'f', 2));
+             .arg(data["weight_u"].toDouble(), 0, 'f', 2)
+             .arg(isLossCode(code) ? ", NLI" : ""));
+    return true;
+}
+
+bool DatabaseManager::updateInventoryChange(int id, const QMap<QString, QVariant> &data) {
+    if (!requireWrite("ICR")) return false;
+
+    const QString code = data["change_code"].toString().left(2).toUpper();
+    db.transaction();
+    const int batchId = findOrCreateBatch(data, isDecreaseCode(code));
+    if (batchId < 0) { db.rollback(); return false; }
+
+    QSqlQuery h(db);
+    h.prepare("UPDATE history SET batch_id = ?, change_type = ?, element_code = ?, items_count = ?, "
+              "increase_u = ?, decrease_u = ?, weight_iso = ?, record_date = ?, description = ?, "
+              "mba = ?, kmp = ?, to_mba = ?, from_mba = ?, report_no = ? WHERE id = ?");
+    bindHistory(h, batchId, data);
+    h.addBindValue(id);
+    if (!h.exec() || h.numRowsAffected() == 0) { db.rollback(); return false; }
+
+    QSqlQuery cleanup(db);
+    cleanup.exec("DELETE FROM batches WHERE id NOT IN (SELECT DISTINCT batch_id FROM history)");
+    syncDerivedFromIcr();
+    db.commit();
+    logAudit("UPDATE", "ICR", QString("Inventory change #%1: %2 batch %3, %4 g (linked records updated)")
+             .arg(id).arg(code, data["batch_number"].toString()).arg(data["weight_u"].toDouble(), 0, 'f', 2));
     return true;
 }
 
@@ -455,9 +612,10 @@ QSqlQuery DatabaseManager::getInventoryChanges() {
     QSqlQuery query(db);
     query.prepare("SELECT h.id, h.record_date, h.change_type, b.batch_number, h.items_count, "
                   "b.element, b.physical_form, h.increase_u, h.decrease_u, "
-                  "COALESCE(h.weight_iso, b.weight_u235) AS weight_u235, h.description "
+                  "COALESCE(h.weight_iso, b.weight_u235) AS weight_u235, h.description, "
+                  "h.mba, h.report_no, COALESCE(NULLIF(h.kmp, ''), b.kmp) AS kmp "
                   "FROM history h JOIN batches b ON h.batch_id = b.id "
-                  "ORDER BY h.id ASC");
+                  "ORDER BY h.record_date ASC, h.id ASC");
     query.exec();
     return query;
 }
@@ -468,9 +626,9 @@ QSqlQuery DatabaseManager::getICRData(const QString &mba, const QString &startDa
                   "b.physical_form, b.element, h.increase_u, h.decrease_u, "
                   "COALESCE(h.weight_iso, b.weight_u235) AS weight_u235, h.description "
                   "FROM history h JOIN batches b ON h.batch_id = b.id "
-                  "WHERE (:mba = '' OR b.mba = :mba) "
+                  "WHERE (:mba = '' OR COALESCE(NULLIF(h.mba, ''), b.mba) = :mba) "
                   "AND h.record_date >= :start AND h.record_date <= :end "
-                  "ORDER BY h.id ASC");
+                  "ORDER BY h.record_date ASC, h.id ASC");
     query.bindValue(":mba", mba);
     query.bindValue(":start", startDate);
     query.bindValue(":end", endDate);
@@ -480,15 +638,231 @@ QSqlQuery DatabaseManager::getICRData(const QString &mba, const QString &startDa
 
 bool DatabaseManager::deleteInventoryChange(int id) {
     if (!requireWrite("ICR")) return false;
+    db.transaction();
     QSqlQuery query(db);
     query.prepare("DELETE FROM history WHERE id = ?");
     query.addBindValue(id);
-    if (!query.exec()) return false;
+    if (!query.exec()) { db.rollback(); return false; }
     // Remove batches that no longer have any inventory change.
     QSqlQuery cleanup(db);
     cleanup.exec("DELETE FROM batches WHERE id NOT IN (SELECT DISTINCT batch_id FROM history)");
-    logAudit("DELETE", "ICR", QString("Inventory change #%1").arg(id));
+    syncDerivedFromIcr();
+    db.commit();
+    logAudit("DELETE", "ICR", QString("Inventory change #%1 (linked records updated)").arg(id));
     return true;
+}
+
+// ── Propagation from the ICR ──────────────────────────────────────────────
+
+namespace {
+struct IcrLine {
+    int id = 0;
+    QString date, code, element, batch, kmp, mba, reportNo;
+    int items = 0;
+    double inc = 0, dec = 0, iso = 0;
+    double weight() const { return inc > 0 ? inc : dec; }
+};
+
+// Rows of 'table' generated from the ICR whose source key is not in 'keep'.
+void deleteStaleDerived(QSqlDatabase &db, const QString &table, const QString &prefix, const QSet<QString> &keep) {
+    QSqlQuery q(db);
+    q.exec(QString("SELECT id, source FROM %1 WHERE source LIKE '%2%'").arg(table, prefix));
+    QList<int> stale;
+    while (q.next()) if (!keep.contains(q.value(1).toString())) stale << q.value(0).toInt();
+    for (int id : stale) {
+        QSqlQuery d(db);
+        d.prepare(QString("DELETE FROM %1 WHERE id = ?").arg(table));
+        d.addBindValue(id);
+        d.exec();
+    }
+}
+
+int findBySource(QSqlDatabase &db, const QString &table, const QString &source) {
+    QSqlQuery f(db);
+    f.prepare(QString("SELECT id FROM %1 WHERE source = ?").arg(table));
+    f.addBindValue(source);
+    if (f.exec() && f.next()) return f.value(0).toInt();
+    return 0;
+}
+} // namespace
+
+void DatabaseManager::syncDerivedFromIcr() {
+    QList<IcrLine> lines;
+    QSqlQuery q(db);
+    q.exec("SELECT h.id, h.record_date, h.change_type, "
+           "COALESCE(NULLIF(h.element_code, ''), substr(b.element, 1, 1)), b.batch_number, "
+           "COALESCE(NULLIF(h.kmp, ''), b.kmp), COALESCE(NULLIF(h.mba, ''), b.mba), h.report_no, "
+           "h.items_count, h.increase_u, h.decrease_u, COALESCE(h.weight_iso, 0) "
+           "FROM history h JOIN batches b ON h.batch_id = b.id ORDER BY h.record_date, h.id");
+    while (q.next()) {
+        IcrLine l;
+        l.id = q.value(0).toInt();
+        l.date = q.value(1).toString();
+        l.code = q.value(2).toString().left(2).toUpper();
+        l.element = q.value(3).toString().left(1).toUpper();
+        l.batch = q.value(4).toString();
+        l.kmp = q.value(5).toString();
+        l.mba = q.value(6).toString();
+        l.reportNo = q.value(7).toString();
+        l.items = q.value(8).toInt();
+        l.inc = q.value(9).toDouble();
+        l.dec = q.value(10).toDouble();
+        l.iso = q.value(11).toDouble();
+        lines << l;
+    }
+
+    // ── General Ledger: one line per ICR line ─────────────────────────────
+    QSet<QString> keep;
+    for (const IcrLine &l : lines) {
+        const QString src = QString("ICR:%1").arg(l.id);
+        keep.insert(src);
+        const QString type = ledgerTypeForCode(l.code);
+        const QString ref = l.reportNo.isEmpty() ? l.batch : QString("ICR %1 / %2").arg(l.reportNo, l.batch);
+        const QString sig = ledgerSignature(l.date, ref, l.code, type, l.weight(), l.iso, l.items);
+        const int existing = findBySource(db, "manual_ledger", src);
+        QSqlQuery w(db);
+        if (existing) {
+            w.prepare("UPDATE manual_ledger SET date = ?, ref = ?, code = ?, type = ?, u_weight = ?, "
+                      "u235_weight = ?, items = ?, signature = ? WHERE id = ?");
+        } else {
+            w.prepare("INSERT INTO manual_ledger (date, ref, code, type, u_weight, u235_weight, items, signature, source) "
+                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        }
+        w.addBindValue(l.date); w.addBindValue(ref); w.addBindValue(l.code); w.addBindValue(type);
+        w.addBindValue(l.weight()); w.addBindValue(l.iso); w.addBindValue(l.items); w.addBindValue(sig);
+        w.addBindValue(existing ? QVariant(existing) : QVariant(src));
+        w.exec();
+    }
+    deleteStaleDerived(db, "manual_ledger", "ICR:", keep);
+
+    // ── Nuclear Loss Items: ICR lines with a loss code ────────────────────
+    keep.clear();
+    for (const IcrLine &l : lines) {
+        if (!isLossCode(l.code)) continue;
+        const QString src = QString("ICR:%1").arg(l.id);
+        keep.insert(src);
+        const bool pu = (l.element == "P");
+        const int existing = findBySource(db, "nli_manual", src);
+        QSqlQuery w(db);
+        if (existing) {
+            w.prepare("UPDATE nli_manual SET batch = ?, items = ?, code = ?, u_elem_code = ?, u_iso_code = ?, "
+                      "u_weight = ?, u_iso_weight = ?, p_elem_code = ?, p_weight = ? WHERE id = ?");
+        } else {
+            w.prepare("INSERT INTO nli_manual (batch, items, code, u_elem_code, u_iso_code, u_weight, u_iso_weight, "
+                      "p_elem_code, p_weight, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        }
+        w.addBindValue(l.batch); w.addBindValue(l.items); w.addBindValue(l.code);
+        w.addBindValue(pu ? QString() : l.element);
+        w.addBindValue(pu ? QString() : isotopeCodeFor(l.element));
+        w.addBindValue(pu ? 0.0 : l.weight());
+        w.addBindValue(pu ? 0.0 : l.iso);
+        w.addBindValue(pu ? QStringLiteral("P") : QString());
+        w.addBindValue(pu ? l.weight() : 0.0);
+        w.addBindValue(existing ? QVariant(existing) : QVariant(src));
+        w.exec();
+    }
+    deleteStaleDerived(db, "nli_manual", "ICR:", keep);
+
+    // ── Physical Inventory Listing: one item per batch in stock ───────────
+    struct Stock { double elem = 0, iso = 0; QString element, kmp; };
+    QMap<QString, Stock> stock;
+    for (const IcrLine &l : lines) {
+        Stock &s = stock[l.batch];
+        const double sign = l.inc > 0 ? 1.0 : -1.0;
+        s.elem += l.inc - l.dec;
+        s.iso += sign * l.iso;
+        if (!l.element.isEmpty()) s.element = l.element;
+        if (!l.kmp.isEmpty()) s.kmp = l.kmp;
+    }
+    keep.clear();
+    for (auto it = stock.cbegin(); it != stock.cend(); ++it) {
+        const Stock &s = it.value();
+        if (s.elem <= 1e-9) continue;   // batch no longer in stock
+        const QString src = "BATCH:" + it.key();
+        keep.insert(src);
+        int existing = findBySource(db, "lii_manual", src);
+        if (!existing) {
+            // Adopt an item entered by hand for the same batch instead of duplicating it.
+            QSqlQuery f(db);
+            f.prepare("SELECT id FROM lii_manual WHERE batch = ? AND COALESCE(source, '') = '' LIMIT 1");
+            f.addBindValue(it.key());
+            if (f.exec() && f.next()) existing = f.value(0).toInt();
+        }
+        const bool pu = (s.element == "P");
+        QSqlQuery w(db);
+        if (existing) {
+            w.prepare("UPDATE lii_manual SET kmp = COALESCE(NULLIF(?, ''), kmp), batch = ?, element = ?, "
+                      "weight_elem = ?, weight_fissile = ?, weight_pu = ?, source = ? WHERE id = ?");
+            w.addBindValue(s.kmp); w.addBindValue(it.key()); w.addBindValue(s.element);
+            w.addBindValue(pu ? 0.0 : s.elem); w.addBindValue(pu ? 0.0 : qMax(0.0, s.iso));
+            w.addBindValue(pu ? s.elem : 0.0); w.addBindValue(src); w.addBindValue(existing);
+        } else {
+            w.prepare("INSERT INTO lii_manual (kmp, position, batch, desc, element, weight_elem, weight_fissile, "
+                      "weight_pu, burnup, cooling, source) VALUES (?, '', ?, '', ?, ?, ?, ?, 0, 0, ?)");
+            w.addBindValue(s.kmp); w.addBindValue(it.key()); w.addBindValue(s.element);
+            w.addBindValue(pu ? 0.0 : s.elem); w.addBindValue(pu ? 0.0 : qMax(0.0, s.iso));
+            w.addBindValue(pu ? s.elem : 0.0); w.addBindValue(src);
+        }
+        w.exec();
+    }
+    deleteStaleDerived(db, "lii_manual", "BATCH:", keep);
+
+    // ── Material Balance Report: totals per change code and element ───────
+    QSettings settings;
+    const QString mbrMba = settings.value("MBR/mba").toString().trimmed();
+    // Default period: the current calendar year up to today (as shown by the MBR screen).
+    const QString from = settings.value("MBR/periodFrom",
+                                        QDate(QDate::currentDate().year(), 1, 1).toString("yyyy-MM-dd")).toString();
+    const QString to = settings.value("MBR/periodTo", QDate::currentDate().toString("yyyy-MM-dd")).toString();
+    const QString reportNo = settings.value("MBR/reportNo", "1").toString();
+    struct Total { double weight = 0, fissile = 0; };
+    QMap<QPair<QString, QString>, Total> totals;   // (code, element)
+    for (const IcrLine &l : lines) {
+        if (!from.isEmpty() && l.date < from) continue;
+        if (!to.isEmpty() && l.date > to) continue;
+        if (!mbrMba.isEmpty() && !l.mba.isEmpty() && l.mba != mbrMba) continue;
+        Total &t = totals[qMakePair(l.code, l.element)];
+        t.weight += l.weight();
+        t.fissile += (l.element == "P") ? 0.0 : l.iso;
+    }
+    QSqlQuery clear(db);
+    clear.exec("DELETE FROM mbr_entries WHERE source LIKE 'ICR:%'");
+    for (auto it = totals.cbegin(); it != totals.cend(); ++it) {
+        const QString code = it.key().first, element = it.key().second;
+        const QString iso = isotopeCodeFor(element);
+        const Total &t = it.value();
+        QSqlQuery w(db);
+        w.prepare("INSERT INTO mbr_entries (continuation, entry_name, element, weight, unit, fissile, isotope, "
+                  "report_no, signature, source) VALUES ('', ?, ?, ?, 'G', ?, ?, ?, ?, ?)");
+        w.addBindValue(code); w.addBindValue(element); w.addBindValue(t.weight); w.addBindValue(t.fissile);
+        w.addBindValue(iso); w.addBindValue(reportNo);
+        w.addBindValue(mbrSignature(QString(), code, element, t.weight, "G", t.fissile, iso, reportNo));
+        w.addBindValue(QString("ICR:%1:%2").arg(code, element));
+        w.exec();
+    }
+
+    // ── Batch status ──────────────────────────────────────────────────────
+    QSqlQuery st(db);
+    st.exec("UPDATE batches SET status = CASE WHEN "
+            "(SELECT COALESCE(SUM(increase_u),0) - COALESCE(SUM(decrease_u),0) FROM history WHERE batch_id = batches.id) <= 0 "
+            "THEN 'Closed' ELSE 'Active' END");
+}
+
+void DatabaseManager::setMbrPeriod(const QString &mba, const QDate &from, const QDate &to, const QString &reportNo) {
+    QSettings s;
+    const QString f = from.toString("yyyy-MM-dd"), t = to.toString("yyyy-MM-dd");
+    if (s.value("MBR/mba").toString() == mba && s.value("MBR/periodFrom").toString() == f &&
+        s.value("MBR/periodTo").toString() == t && s.value("MBR/reportNo", "1").toString() == reportNo)
+        return;
+    // The period is part of the MBR; only users who may change CSA records set it.
+    if (!Session::instance().canWriteAgreement(Agreements::CSA)) return;
+    s.setValue("MBR/mba", mba);
+    s.setValue("MBR/periodFrom", f);
+    s.setValue("MBR/periodTo", t);
+    s.setValue("MBR/reportNo", reportNo);
+    db.transaction();
+    syncDerivedFromIcr();
+    db.commit();
 }
 
 // =========================================================
@@ -505,6 +879,13 @@ QString DatabaseManager::ledgerSignature(const QString &date, const QString &ref
     return QString::fromLatin1(QCryptographicHash::hash(raw.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
+bool DatabaseManager::refuseDerived(const QString &table, int id, const QString &module) {
+    const QString src = derivedSource(table, id);
+    if (src.isEmpty()) return false;
+    qWarning() << module << "row" << id << "is generated from the ICR and cannot be changed directly";
+    return true;
+}
+
 bool DatabaseManager::addManualLedgerEntry(const QMap<QString, QVariant> &data) {
     if (!requireWrite("General Ledger")) return false;
 
@@ -513,8 +894,8 @@ bool DatabaseManager::addManualLedgerEntry(const QMap<QString, QVariant> &data) 
                                         data["u_weight"].toDouble(), data["u235_weight"].toDouble(),
                                         data["items"].toInt());
     QSqlQuery query(db);
-    query.prepare("INSERT INTO manual_ledger (date, ref, code, type, u_weight, u235_weight, items, signature) "
-                  "VALUES (:d, :r, :c, :t, :u, :u235, :i, :sig)");
+    query.prepare("INSERT INTO manual_ledger (date, ref, code, type, u_weight, u235_weight, items, signature, source) "
+                  "VALUES (:d, :r, :c, :t, :u, :u235, :i, :sig, '')");
     query.bindValue(":d", data["date"]);
     query.bindValue(":r", data["ref"]);
     query.bindValue(":c", data["code"]);
@@ -529,12 +910,31 @@ bool DatabaseManager::addManualLedgerEntry(const QMap<QString, QVariant> &data) 
     return true;
 }
 
+bool DatabaseManager::updateManualLedgerEntry(int id, const QMap<QString, QVariant> &data) {
+    if (!requireWrite("General Ledger")) return false;
+    if (refuseDerived("manual_ledger", id, "General Ledger")) return false;
+    const QString sig = ledgerSignature(data["date"].toString(), data["ref"].toString(),
+                                        data["code"].toString(), data["type"].toString(),
+                                        data["u_weight"].toDouble(), data["u235_weight"].toDouble(),
+                                        data["items"].toInt());
+    QSqlQuery q(db);
+    q.prepare("UPDATE manual_ledger SET date = ?, ref = ?, code = ?, type = ?, u_weight = ?, u235_weight = ?, "
+              "items = ?, signature = ? WHERE id = ?");
+    q.addBindValue(data["date"]); q.addBindValue(data["ref"]); q.addBindValue(data["code"]);
+    q.addBindValue(data["type"]); q.addBindValue(data["u_weight"]); q.addBindValue(data["u235_weight"]);
+    q.addBindValue(data["items"]); q.addBindValue(sig); q.addBindValue(id);
+    if (!q.exec()) return false;
+    logAudit("UPDATE", "General Ledger", QString("Ledger entry #%1").arg(id));
+    return true;
+}
+
 QSqlQuery DatabaseManager::getManualLedgerEntries() {
-    return QSqlQuery("SELECT * FROM manual_ledger ORDER BY id ASC", db);
+    return QSqlQuery("SELECT * FROM manual_ledger ORDER BY date ASC, id ASC", db);
 }
 
 bool DatabaseManager::deleteManualLedgerEntry(int id) {
     if (!requireWrite("General Ledger")) return false;
+    if (refuseDerived("manual_ledger", id, "General Ledger")) return false;
     QSqlQuery query(db);
     query.prepare("DELETE FROM manual_ledger WHERE id = ?");
     query.addBindValue(id);
@@ -586,8 +986,8 @@ QSqlQuery DatabaseManager::getLIIData(const QString &mba, const QString &date) {
 bool DatabaseManager::addLIIEntry(const QMap<QString, QVariant> &data) {
     if (!requireWrite("LII")) return false;
     QSqlQuery query(db);
-    query.prepare("INSERT INTO lii_manual (kmp, position, batch, desc, element, weight_elem, weight_fissile, weight_pu, burnup, cooling) "
-                  "VALUES (:k, :p, :b, :d, :e, :we, :wf, :wp, :bu, :co)");
+    query.prepare("INSERT INTO lii_manual (kmp, position, batch, desc, element, weight_elem, weight_fissile, weight_pu, burnup, cooling, source) "
+                  "VALUES (:k, :p, :b, :d, :e, :we, :wf, :wp, :bu, :co, '')");
     query.bindValue(":k", data["kmp"]);
     query.bindValue(":p", data["position"]);
     query.bindValue(":b", data["batch"]);
@@ -603,12 +1003,35 @@ bool DatabaseManager::addLIIEntry(const QMap<QString, QVariant> &data) {
     return true;
 }
 
+bool DatabaseManager::updateLIIEntry(int id, const QMap<QString, QVariant> &data) {
+    if (!requireWrite("LII")) return false;
+    QSqlQuery q(db);
+    if (!derivedSource("lii_manual", id).isEmpty()) {
+        // Quantities and KMP of an item generated from the ICR follow the ICR;
+        // position, material code and burnup are entered here.
+        q.prepare("UPDATE lii_manual SET position = ?, desc = ?, burnup = ?, cooling = ? WHERE id = ?");
+        q.addBindValue(data["position"]); q.addBindValue(data["desc"]);
+        q.addBindValue(data["burnup"]); q.addBindValue(data.value("cooling", 0.0)); q.addBindValue(id);
+    } else {
+        q.prepare("UPDATE lii_manual SET kmp = ?, position = ?, batch = ?, desc = ?, element = ?, weight_elem = ?, "
+                  "weight_fissile = ?, weight_pu = ?, burnup = ?, cooling = ? WHERE id = ?");
+        q.addBindValue(data["kmp"]); q.addBindValue(data["position"]); q.addBindValue(data["batch"]);
+        q.addBindValue(data["desc"]); q.addBindValue(data.value("element", "E")); q.addBindValue(data["weight_elem"]);
+        q.addBindValue(data["weight_fissile"]); q.addBindValue(data["weight_pu"]); q.addBindValue(data["burnup"]);
+        q.addBindValue(data.value("cooling", 0.0)); q.addBindValue(id);
+    }
+    if (!q.exec()) return false;
+    logAudit("UPDATE", "LII", QString("Inventory item #%1").arg(id));
+    return true;
+}
+
 QSqlQuery DatabaseManager::getLIIEntries() {
-    return QSqlQuery("SELECT * FROM lii_manual ORDER BY id ASC", db);
+    return QSqlQuery("SELECT * FROM lii_manual ORDER BY kmp ASC, batch ASC, id ASC", db);
 }
 
 bool DatabaseManager::deleteLIIEntry(int id) {
     if (!requireWrite("LII")) return false;
+    if (refuseDerived("lii_manual", id, "LII")) return false;
     QSqlQuery query(db);
     query.prepare("DELETE FROM lii_manual WHERE id = ?");
     query.addBindValue(id);
@@ -621,24 +1044,39 @@ bool DatabaseManager::deleteLIIEntry(int id) {
 // NUCLEAR LOSS ITEMS
 // =========================================================
 
+static void bindNli(QSqlQuery &q, const QMap<QString, QVariant> &data) {
+    q.addBindValue(data["batch"]);
+    q.addBindValue(data["items"]);
+    q.addBindValue(data["code"]);
+    q.addBindValue(data["u_elem_code"]);
+    q.addBindValue(data["u_iso_code"]);
+    q.addBindValue(data["u_weight"]);
+    q.addBindValue(data["u_iso_weight"]);
+    q.addBindValue(data["p_elem_code"]);
+    q.addBindValue(data["p_weight"]);
+}
+
 bool DatabaseManager::addNLIEntry(const QMap<QString, QVariant> &data) {
     if (!requireWrite("NLI")) return false;
     QSqlQuery query(db);
-    query.prepare("INSERT INTO nli_manual (batch, items, code, "
-                  "u_elem_code, u_iso_code, u_weight, u_iso_weight, "
-                  "p_elem_code, p_weight) "
-                  "VALUES (:b, :i, :c, :ue, :ui, :uw, :uiw, :pe, :pw)");
-    query.bindValue(":b", data["batch"]);
-    query.bindValue(":i", data["items"]);
-    query.bindValue(":c", data["code"]);
-    query.bindValue(":ue", data["u_elem_code"]);
-    query.bindValue(":ui", data["u_iso_code"]);
-    query.bindValue(":uw", data["u_weight"]);
-    query.bindValue(":uiw", data["u_iso_weight"]);
-    query.bindValue(":pe", data["p_elem_code"]);
-    query.bindValue(":pw", data["p_weight"]);
+    query.prepare("INSERT INTO nli_manual (batch, items, code, u_elem_code, u_iso_code, u_weight, u_iso_weight, "
+                  "p_elem_code, p_weight, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '')");
+    bindNli(query, data);
     if (!query.exec()) return false;
     logAudit("CREATE", "NLI", QString("%1 loss, batch %2").arg(data["code"].toString(), data["batch"].toString()));
+    return true;
+}
+
+bool DatabaseManager::updateNLIEntry(int id, const QMap<QString, QVariant> &data) {
+    if (!requireWrite("NLI")) return false;
+    if (refuseDerived("nli_manual", id, "NLI")) return false;
+    QSqlQuery q(db);
+    q.prepare("UPDATE nli_manual SET batch = ?, items = ?, code = ?, u_elem_code = ?, u_iso_code = ?, "
+              "u_weight = ?, u_iso_weight = ?, p_elem_code = ?, p_weight = ? WHERE id = ?");
+    bindNli(q, data);
+    q.addBindValue(id);
+    if (!q.exec()) return false;
+    logAudit("UPDATE", "NLI", QString("Loss entry #%1").arg(id));
     return true;
 }
 
@@ -648,6 +1086,7 @@ QSqlQuery DatabaseManager::getNLIEntries() {
 
 bool DatabaseManager::deleteNLIEntry(int id) {
     if (!requireWrite("NLI")) return false;
+    if (refuseDerived("nli_manual", id, "NLI")) return false;
     QSqlQuery query(db);
     query.prepare("DELETE FROM nli_manual WHERE id = ?");
     query.addBindValue(id);
@@ -672,16 +1111,18 @@ QString DatabaseManager::mbrSignature(const QString &cont, const QString &name, 
     return QString::fromLatin1(QCryptographicHash::hash(raw.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
+static QString mbrSig(const QMap<QString, QVariant> &data) {
+    return DatabaseManager::mbrSignature(data["continuation"].toString(), data["entry_name"].toString(),
+                                         data["element"].toString(), data["weight"].toDouble(),
+                                         data["unit"].toString(), data["fissile"].toDouble(),
+                                         data["isotope"].toString(), data["report_no"].toString());
+}
+
 bool DatabaseManager::addMBREntry(const QMap<QString, QVariant> &data) {
     if (!requireWrite("MBR")) return false;
-
-    const QString sig = mbrSignature(data["continuation"].toString(), data["entry_name"].toString(),
-                                     data["element"].toString(), data["weight"].toDouble(),
-                                     data["unit"].toString(), data["fissile"].toDouble(),
-                                     data["isotope"].toString(), data["report_no"].toString());
     QSqlQuery query(db);
-    query.prepare("INSERT INTO mbr_entries (continuation, entry_name, element, weight, unit, fissile, isotope, report_no, signature) "
-                  "VALUES (:cont, :name, :elem, :wt, :unit, :fis, :iso, :rep, :sig)");
+    query.prepare("INSERT INTO mbr_entries (continuation, entry_name, element, weight, unit, fissile, isotope, report_no, signature, source) "
+                  "VALUES (:cont, :name, :elem, :wt, :unit, :fis, :iso, :rep, :sig, '')");
     query.bindValue(":cont", data["continuation"]);
     query.bindValue(":name", data["entry_name"]);
     query.bindValue(":elem", data["element"]);
@@ -690,22 +1131,45 @@ bool DatabaseManager::addMBREntry(const QMap<QString, QVariant> &data) {
     query.bindValue(":fis", data["fissile"]);
     query.bindValue(":iso", data["isotope"]);
     query.bindValue(":rep", data["report_no"]);
-    query.bindValue(":sig", sig);
+    query.bindValue(":sig", mbrSig(data));
     if (!query.exec()) return false;
     logAudit("CREATE", "MBR", QString("%1 %2 %3 %4").arg(data["entry_name"].toString(), data["element"].toString())
              .arg(data["weight"].toDouble(), 0, 'f', 2).arg(data["unit"].toString()));
     return true;
 }
 
+bool DatabaseManager::updateMBREntry(int id, const QMap<QString, QVariant> &data) {
+    if (!requireWrite("MBR")) return false;
+    if (refuseDerived("mbr_entries", id, "MBR")) return false;
+    QSqlQuery q(db);
+    q.prepare("UPDATE mbr_entries SET continuation = ?, entry_name = ?, element = ?, weight = ?, unit = ?, "
+              "fissile = ?, isotope = ?, report_no = ?, signature = ? WHERE id = ?");
+    q.addBindValue(data["continuation"]); q.addBindValue(data["entry_name"]); q.addBindValue(data["element"]);
+    q.addBindValue(data["weight"]); q.addBindValue(data["unit"]); q.addBindValue(data["fissile"]);
+    q.addBindValue(data["isotope"]); q.addBindValue(data["report_no"]); q.addBindValue(mbrSig(data));
+    q.addBindValue(id);
+    if (!q.exec()) return false;
+    logAudit("UPDATE", "MBR", QString("MBR entry #%1").arg(id));
+    return true;
+}
+
 QSqlQuery DatabaseManager::getMBREntries(int limit) {
-    QString sql = "SELECT * FROM mbr_entries ORDER BY id ASC";
+    // Reporting order: PB, increases, decreases, adjustments, PE, MF.
+    static const QString order =
+        "CASE WHEN entry_name = 'PB' THEN 0 "
+        "WHEN entry_name IN ('RD','RF','RS','RN','NP','GA','DU','DQ') THEN 1 "
+        "WHEN entry_name IN ('SD','SF','SN','LN','LD','LA','LE','EU','EQ','TU','TW') THEN 2 "
+        "WHEN entry_name = 'BA' THEN 3 WHEN entry_name = 'PE' THEN 4 WHEN entry_name = 'MF' THEN 5 ELSE 6 END";
+    QString sql = QString("SELECT * FROM mbr_entries ORDER BY %1, element, id").arg(order);
     if (limit > 0)
-        sql = QString("SELECT * FROM (SELECT * FROM mbr_entries ORDER BY id DESC LIMIT %1) ORDER BY id ASC").arg(limit);
+        sql = QString("SELECT * FROM (SELECT * FROM mbr_entries ORDER BY id DESC LIMIT %1) ORDER BY %2, element, id")
+              .arg(limit).arg(order);
     return QSqlQuery(sql, db);
 }
 
 bool DatabaseManager::deleteMBREntry(int id) {
     if (!requireWrite("MBR")) return false;
+    if (refuseDerived("mbr_entries", id, "MBR")) return false;
     QSqlQuery query(db);
     query.prepare("DELETE FROM mbr_entries WHERE id = ?");
     query.addBindValue(id);

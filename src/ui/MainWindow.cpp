@@ -31,6 +31,7 @@
 #include <QTextStream>
 #include <QApplication>
 #include <QMessageBox>
+#include <QPair>
 #include <QSvgRenderer>
 #include <QPainter>
 #include <QScreen>
@@ -141,7 +142,13 @@ void MainWindow::buildPages() {
         addPage(p);
 
     connect(receiptWidget, &ReceiptWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
-    connect(receiptWidget, &ReceiptWidget::dataChanged, [this]() { glWidget->refreshData(); });
+    // A change in the ICR is carried into the GL, PIL, NLI and MBR: refresh them.
+    connect(receiptWidget, &ReceiptWidget::dataChanged, [this]() {
+        glWidget->refreshData();
+        liiWidget->loadData();
+        nliWidget->loadData();
+        mbrWidget->loadData();
+    });
     connect(glWidget, &GeneralLedgerWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
     connect(mbrWidget, &MBRWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
 
@@ -151,6 +158,8 @@ void MainWindow::buildPages() {
                                    "1.3  Annual Inventory Change Report", "1.4  Facility Decision Notification",
                                    "1.5  Exempted Material Register"};
     for (int i = 0; i < 5; ++i) addMenuEntry(sqpMenu, btnSQP, sqpLabels[i], sqpPages[i]);
+    sqpMenu->addSeparator();
+    addMenuEntry(sqpMenu, btnSQP, "Declaration Calendar", apPages[10]);
 
     QMenu *csaMenu = createMenu(btnCSA, "Comprehensive Safeguards Agreement (CSA)");
     const QStringList csaLabels = {"2.1  Facility & MBA Setup", "2.2  Design Information Questionnaire (DIQ)",
@@ -159,6 +168,8 @@ void MainWindow::buildPages() {
                                    "2.7  Shipper/Receiver Differences", "2.8  International Transfer Notifications",
                                    "2.9  General Ledger (GL)"};
     for (int i = 0; i < 9; ++i) addMenuEntry(csaMenu, btnCSA, csaLabels[i], csaPages[i]);
+    csaMenu->addSeparator();
+    addMenuEntry(csaMenu, btnCSA, "Declaration Calendar", apPages[10]);
 
     QMenu *apMenu = createMenu(btnAP, "Additional Protocol (AP) — Article 2 declarations");
     const QStringList apLabels = {"3.1  Fuel-Cycle R&D", "3.2  Site Description",
@@ -186,7 +197,9 @@ void MainWindow::buildPages() {
     });
 
     connect(btnHome, &QPushButton::clicked, [this]() { showPage(homeWidget, btnHome); });
-    connect(btnAudit, &QPushButton::clicked, [this]() { showPage(auditPage, btnAudit); });
+    connect(btnAudit, &QPushButton::clicked, [this]() {
+        if (Session::instance().canViewAudit()) showPage(auditPage, btnAudit);
+    });
 }
 
 QPushButton *MainWindow::createNavButton(const QString &text) {
@@ -234,16 +247,40 @@ void MainWindow::showPage(QWidget *page, QPushButton *navButton) {
     else if (page == csaPages[4]) { mbrWidget->refreshMBAList(); mbrWidget->loadData(); }
     else if (page == csaPages[5]) { nliWidget->refreshMBAList(); nliWidget->loadData(); }
     else if (page == csaPages[8]) { glWidget->refreshMBAList(); glWidget->refreshData(); }
+    else if (page == apPages[10]) static_cast<DeclarationCalendarWidget*>(page)->refresh();
     stack->setCurrentWidget(page);
     setActiveNav(navButton);
 }
 
 void MainWindow::setUserRole(const QString &role) {
     currentUserRole = role;
-    btnAdmin->setVisible(Session::instance().isAdmin());
+    const Session &session = Session::instance();
+    // Operators only see the agreement they work on; Admin and Inspector see all.
+    const QList<QPair<QPushButton*, bool>> navItems = {
+        {btnSQP, session.canView(Agreements::SQP)},
+        {btnCSA, session.canView(Agreements::CSA)},
+        {btnAP, session.canView(Agreements::AP)},
+        {btnAudit, session.canViewAudit()},
+        {btnAdmin, session.isAdmin()}};
+    // Rebuild the navigation row from the visible buttons so they stay evenly spaced.
+    QHBoxLayout *nav = static_cast<QHBoxLayout*>(navBox->layout());
+    while (QLayoutItem *item = nav->takeAt(0)) delete item;   // widgets are kept
+    nav->addWidget(btnHome);
+    int shown = 0;
+    for (const auto &n : navItems) {
+        n.first->setVisible(n.second);
+        if (!n.second) continue;
+        nav->addStretch();
+        nav->addWidget(n.first);
+        ++shown;
+    }
+    if (shown < 3) nav->addStretch();
+
+    QString access;
+    if (session.isOperator()) access = QString(" (%1 pages only)").arg(session.operatorAgreement());
+    else if (!session.canWrite()) access = QStringLiteral(" (read-only)");
     lblUser->setText(QString("Signed in as <b>%1</b> &nbsp;·&nbsp; %2%3")
-                     .arg(Session::instance().username().toHtmlEscaped(), role,
-                          Session::instance().canWrite() ? QString() : QString(" (read-only)")));
+                     .arg(session.username().toHtmlEscaped(), role.toHtmlEscaped(), access));
     UiHelpers::applyRolePermissions(this);
     showPage(homeWidget, btnHome);
 }

@@ -12,6 +12,7 @@
 #include <QPushButton>
 #include <QDateEdit>
 #include <QCompleter>
+#include "../UiHelpers.h"
 
 class LIIWidget : public QWidget {
     Q_OBJECT
@@ -20,7 +21,10 @@ public:
     void loadData();
     void refreshMBAList();
 private slots:
-    void addItem();
+    void addItem();           // Add Record
+    void saveChanges();       // Save Changes
+    void clearForm();         // Clear Form
+    void loadSelected();
     void exportPDF();
     void deleteItem();
     void openMaterialCodeSelector();
@@ -29,6 +33,8 @@ private:
     void setupReportHeader(QVBoxLayout *layout);
     void setupInputForm(QVBoxLayout *layout);
     void setupTable(QVBoxLayout *layout);
+    QMap<QString, QVariant> formData() const;
+    void lockIcrFields(bool locked);
     QComboBox    *comboCountry;   // searchable IAEA list
     QLineEdit    *txtFacility;
     QComboBox    *comboMBA;
@@ -42,5 +48,7 @@ private:
     QDoubleSpinBox *spinElem, *spinFissile, *spinPu, *spinBurnup;
     QTableWidget *table;
     int itemCounter;
+    UiHelpers::RecordButtons buttons;
+    int editingId = 0;
 };
 #endif

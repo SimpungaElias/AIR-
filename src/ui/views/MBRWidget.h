@@ -12,6 +12,7 @@
 #include <QGroupBox>
 #include <QCompleter>
 #include <QMap>
+#include "../UiHelpers.h"
 
 class MBRWidget : public QWidget {
     Q_OBJECT
@@ -24,7 +25,11 @@ signals:
     void dataChanged();
 
 private slots:
-    void addEntry();
+    void addEntry();          // Add Record
+    void saveChanges();       // Save Changes
+    void clearForm();         // Clear Form
+    void loadSelected();
+    void periodChanged();
     void deleteEntry();
     void exportPDF();
     void recordMufLines();
@@ -37,6 +42,7 @@ private:
     void setupTable();
     void setupMufPanel();
     void updateMuf();
+    QMap<QString, QVariant> formData() const;
 
     // ── Report Header Fields ──────────────────────────────────────────────
     QComboBox   *comboCountry;      // Full IAEA country list, searchable
@@ -61,6 +67,8 @@ private:
     QPushButton  *btnExport;
     QTableWidget *mufTable = nullptr;
     QMap<QString, double> mufResults;
+    UiHelpers::RecordButtons buttons;
+    int editingId = 0;
 };
 
 #endif // MBRWIDGET_H
