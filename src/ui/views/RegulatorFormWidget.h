@@ -35,7 +35,8 @@ private:
 class RegulatorFormWidget : public QWidget {
     Q_OBJECT
 public:
-    // 'compact' leaves out the page title (used on the Home page).
+    // 'compact' is the Home page's view: no page title, display only (no line
+    // editor and no signing; those are on the CSA pages R.1-R.3).
     explicit RegulatorFormWidget(Code10::Form form, bool compact = false, QWidget *parent = nullptr);
 
     Code10::Form form() const { return kind; }

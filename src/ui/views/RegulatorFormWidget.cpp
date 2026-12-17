@@ -194,7 +194,9 @@ RegulatorFormWidget::RegulatorFormWidget(Form form, bool compact, QWidget *paren
     btnSign = UiHelpers::styledButton("Sign Report", "#27ae60", "white", "#003366");
     btnSign->setToolTip("Sign the report as State Safeguards Inspector (password required). The signature "
                         "is cleared automatically if the operator's records change afterwards.");
-    btnSign->setVisible(Session::instance().canViewRegulatorReports());
+    // On the Home page the report is shown only: lines are corrected, added
+    // and signed on the CSA pages R.1-R.3.
+    btnSign->setVisible(!compact && Session::instance().canViewRegulatorReports());
     QPushButton *btnExport = UiHelpers::styledButton("Export PDF", "#074282", "white", "#003366");
     btnExport->setToolTip("Save every page of the form as a PDF (A4 landscape)");
     bar->addWidget(btnSign);
@@ -222,7 +224,22 @@ RegulatorFormWidget::RegulatorFormWidget(Form form, bool compact, QWidget *paren
     scroll->viewport()->installEventFilter(this);
 
     layout->addWidget(scroll);
-    layout->addWidget(buildEditor(), 1);
+    QWidget *editor = buildEditor();
+    if (compact) {
+        canEdit = false;
+        editor->setParent(body);
+        editor->hide();
+        const QString code = form == Form::ICR ? "R.1" : form == Form::PIR ? "R.2" : "R.3";
+        QLabel *hint = new QLabel(QString("Display only: the lines sent automatically from the operator's records and "
+                                          "those corrected or added by the inspector. To add or correct lines and sign "
+                                          "the report, open <b>CSA &#9656; %1 %2</b>.").arg(code, Code10::shortName(form)));
+        hint->setWordWrap(true);
+        hint->setStyleSheet("color: #666666;");
+        layout->addWidget(hint);
+        layout->addStretch(1);
+    } else {
+        layout->addWidget(editor, 1);
+    }
     page_ = new QScrollArea;
     page_->setWidgetResizable(true);
     page_->setFrameShape(QFrame::NoFrame);
@@ -274,7 +291,7 @@ void RegulatorFormWidget::showEvent(QShowEvent *e) {
     fitCanvas();
 }
 
-// The period the report opens on: ICR — the month of the latest ICD line of the
+// The period the report opens on: ICR — the months of every ICD line of the
 // MBA; MBR — the period of the operator's latest MBR for the MBA, else the
 // calendar year of the latest ICD line.
 void RegulatorFormWidget::applyDefaultPeriod() {
@@ -283,8 +300,11 @@ void RegulatorFormWidget::applyDefaultPeriod() {
     const QDate last = c.last.isValid() ? c.last : QDate::currentDate();
     QDate from, to;
     if (kind == Form::ICR) {
-        from = QDate(last.year(), last.month(), 1);
-        to = from.addMonths(1).addDays(-1);
+        // Every ICD line of the MBA, so no line entered by the operator is
+        // left out; the inspector narrows the period to a month as needed.
+        const QDate first = c.first.isValid() ? c.first : last;
+        from = QDate(first.year(), first.month(), 1);
+        to = QDate(last.year(), last.month(), 1).addMonths(1).addDays(-1);
     } else if (c.mbrEntries > 0) {
         from = c.mbrFrom; to = c.mbrTo;
     } else {
@@ -338,18 +358,37 @@ void RegulatorFormWidget::setMba(const QString &mba) {
 void RegulatorFormWidget::refresh() {
     QSettings s;
     const QString saved = s.value(settingsKey(kind, "mba"), kind == Form::MBR ? s.value("MBR/mba").toString()
-                                                                              : QString()).toString();
-    comboMBA->blockSignals(true);
-    UiHelpers::fillMbaCombo(comboMBA, QString(), Code10::reportMbas());
-    // An SSI with assigned MBAs reports on those only.
-    const QStringList assigned = Session::instance().isSsi() ? Session::instance().assignedMBAs() : QStringList();
-    if (!assigned.isEmpty()) {
-        comboMBA->clear();
-        comboMBA->addItems(assigned);
-        comboMBA->setEditable(false);
+                                                                              : QString()).toString().trimmed();
+    // The MBAs to report on: an SSI with assigned MBAs reports on those only;
+    // otherwise every MBA registered or named by the operator's records.
+    QStringList mbas = Session::instance().isSsi() ? Session::instance().assignedMBAs() : QStringList();
+    const bool restricted = !mbas.isEmpty();
+    if (!restricted) mbas = Code10::reportMbas();
+
+    auto indexOf = [&mbas](const QString &m) {
+        for (int i = 0; i < mbas.size(); ++i)
+            if (mbas.at(i).compare(m, Qt::CaseInsensitive) == 0) return i;
+        return -1;
+    };
+    auto hasData = [](const QString &m) {
+        const Code10::Coverage c = Code10::coverage(m);
+        return c.icdLines > 0 || c.mbrEntries > 0;
+    };
+    // Keep the MBA last reported on while it has the operator's data; else
+    // open on the MBA of the latest ICD line, so new entries show at once.
+    int pick = indexOf(saved);
+    if (pick < 0 || !hasData(mbas.at(pick))) {
+        const int latest = indexOf(Code10::latestMba());
+        if (latest >= 0) pick = latest;
     }
-    if (!saved.isEmpty() && comboMBA->findText(saved) >= 0) comboMBA->setCurrentText(saved);
-    else if (comboMBA->currentText().isEmpty() && comboMBA->count() > 0) comboMBA->setCurrentIndex(0);
+    if (pick < 0 && !mbas.isEmpty()) pick = 0;
+
+    comboMBA->blockSignals(true);
+    comboMBA->clear();
+    comboMBA->addItems(mbas);
+    comboMBA->setEditable(!restricted);
+    if (pick >= 0) comboMBA->setCurrentIndex(pick);
+    else if (!restricted) comboMBA->setEditText(saved);
     comboMBA->blockSignals(false);
     if (!periodChosen) applyDefaultPeriod();
     rebuild();
@@ -403,7 +442,7 @@ void RegulatorFormWidget::showPage(int p) {
 }
 
 void RegulatorFormWidget::signReport() {
-    if (!Session::instance().canViewRegulatorReports()) return;
+    if (!canEdit || !Session::instance().canViewRegulatorReports()) return;
     if (current.lines.isEmpty() &&
         QMessageBox::question(this, "Sign Report", "The report has no lines. Sign it as a nil report?",
                               QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)

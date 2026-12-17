@@ -605,6 +605,21 @@ bool DatabaseManager::isIncreaseCode(const QString &code) {
     return inc.contains(code.left(2).toUpper());
 }
 
+bool DatabaseManager::isExternalMba(const QString &code) {
+    const QString c = code.trimmed().toUpper();
+    return c.isEmpty() || c == "EXT" || c.startsWith("EXT ") || c.startsWith("EXT(") || c == "EXTERNAL";
+}
+
+QString DatabaseManager::resolveIcdMba(const QMap<QString, QVariant> &data) {
+    const QString chosen = data.value("mba").toString().trimmed();
+    if (!isExternalMba(chosen)) return chosen;
+    const bool decrease = isDecreaseCode(data.value("change_code").toString());
+    const QString own = data.value(decrease ? "from_mba" : "to_mba").toString().trimmed();
+    if (!isExternalMba(own)) return own;
+    const QStringList reg = registeredMBAs();
+    return reg.size() == 1 ? reg.first() : QString();
+}
+
 bool DatabaseManager::isDecreaseCode(const QString &code) {
     static const QStringList dec = {"SD", "SF", "SN", "LN", "LD", "LA", "LE", "EU", "EQ", "TU", "TW"};
     return dec.contains(code.left(2).toUpper());
@@ -681,10 +696,13 @@ int DatabaseManager::findOrCreateBatch(const QMap<QString, QVariant> &data, bool
         QSqlQuery up(db);
         up.prepare("UPDATE batches SET element = COALESCE(NULLIF(?, ''), element), "
                    "physical_form = COALESCE(NULLIF(?, ''), physical_form), "
-                   "kmp = COALESCE(NULLIF(?, ''), kmp) WHERE id = ?");
+                   "kmp = COALESCE(NULLIF(?, ''), kmp), "
+                   "mba = CASE WHEN TRIM(COALESCE(mba, '')) = '' OR UPPER(TRIM(mba)) LIKE 'EXT%' "
+                   "           THEN COALESCE(NULLIF(?, ''), mba) ELSE mba END WHERE id = ?");
         up.addBindValue(data["element"].toString());
         up.addBindValue(data["physical_form"].toString());
         up.addBindValue(data["kmp"].toString());
+        up.addBindValue(data.value("mba").toString());
         up.addBindValue(id);
         up.exec();
         return id;
@@ -696,8 +714,8 @@ int DatabaseManager::findOrCreateBatch(const QMap<QString, QVariant> &data, bool
                 "VALUES (:bn, :mba, :kmp, :bldg, :room, :pf, :cf, :el, "
                 ":wu, :wu235, :unit, :mfg, :date, 'Active')");
     ins.bindValue(":bn", data["batch_number"].toString().trimmed());
-    ins.bindValue(":mba", data.value("mba").toString().isEmpty()
-                          ? (decrease ? data["from_mba"] : data["to_mba"]) : data["mba"]);
+    Q_UNUSED(decrease);
+    ins.bindValue(":mba", data.value("mba").toString());
     ins.bindValue(":kmp", data["kmp"]);
     ins.bindValue(":bldg", data["building"]);
     ins.bindValue(":room", data["room"]);
@@ -734,7 +752,9 @@ static void bindHistory(QSqlQuery &h, int batchId, const QMap<QString, QVariant>
     h.addBindValue(data.value("report_no").toString());
 }
 
-bool DatabaseManager::registerInventoryChange(const QMap<QString, QVariant> &data) {
+bool DatabaseManager::registerInventoryChange(const QMap<QString, QVariant> &input) {
+    QMap<QString, QVariant> data = input;
+    data["mba"] = resolveIcdMba(input);
     if (!requireWrite("ICR")) return false;
 
     const QString code = data["change_code"].toString().left(2).toUpper();
@@ -761,7 +781,9 @@ bool DatabaseManager::registerInventoryChange(const QMap<QString, QVariant> &dat
     return true;
 }
 
-bool DatabaseManager::updateInventoryChange(int id, const QMap<QString, QVariant> &data) {
+bool DatabaseManager::updateInventoryChange(int id, const QMap<QString, QVariant> &input) {
+    QMap<QString, QVariant> data = input;
+    data["mba"] = resolveIcdMba(input);
     if (!requireWrite("ICR")) return false;
 
     const QString code = data["change_code"].toString().left(2).toUpper();

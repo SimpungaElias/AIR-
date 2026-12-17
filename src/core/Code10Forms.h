@@ -78,6 +78,8 @@ struct Coverage {
 Coverage coverage(const QString &mba);
 // Every MBA the operator's records name (register first).
 QStringList reportMbas();
+// The MBA of the operator's latest ICD line (empty when none can be told).
+QString latestMba();
 
 // Short name and the title printed on the form.
 QString shortName(Form f);          // "ICR", "PIR", "MBR"
