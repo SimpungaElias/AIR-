@@ -1,6 +1,7 @@
 #include "SystemSettingsWidget.h"
 #include "../Theme.h"
 #include "../../db/DatabaseManager.h"
+#include "../../core/Safeguards.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -42,14 +43,44 @@ SystemSettingsWidget::SystemSettingsWidget(QWidget *parent) : QWidget(parent) {
     g1->setColumnStretch(1, 1);
     lay->addWidget(org);
 
+    // Part 1 of the IAEA reporting forms (IAEA Services Series 22, App. 2 and 3)
+    QGroupBox *sra = new QGroupBox("SRA Contact Details (Part 1 of IAEA reports)");
+    sra->setStyleSheet(Theme::GB_STYLE);
+    QGridLayout *g3 = new QGridLayout(sra);
+    g3->setHorizontalSpacing(12); g3->setVerticalSpacing(10);
+    txtVisit = new QLineEdit;    txtVisit->setPlaceholderText("Street, building, city");
+    txtMail = new QLineEdit;     txtMail->setPlaceholderText("P.O. Box, city, country");
+    txtOfficial = new QLineEdit; txtOfficial->setPlaceholderText("Name and title of the responsible official");
+    txtPhone = new QLineEdit;    txtPhone->setPlaceholderText("+000 000 000 000");
+    txtEmail = new QLineEdit;    txtEmail->setPlaceholderText("safeguards@authority.example");
+    g3->addWidget(new QLabel("Visiting address:"), 0, 0);     g3->addWidget(txtVisit, 0, 1);
+    g3->addWidget(new QLabel("Mailing address:"), 0, 2);      g3->addWidget(txtMail, 0, 3);
+    g3->addWidget(new QLabel("Responsible official:"), 1, 0); g3->addWidget(txtOfficial, 1, 1);
+    g3->addWidget(new QLabel("Telephone:"), 1, 2);            g3->addWidget(txtPhone, 1, 3);
+    g3->addWidget(new QLabel("Email:"), 2, 0);                g3->addWidget(txtEmail, 2, 1);
+    g3->setColumnStretch(1, 1); g3->setColumnStretch(3, 1);
+    lay->addWidget(sra);
+
     QGroupBox *agr = new QGroupBox("Safeguards Agreements in Force");
     agr->setStyleSheet(Theme::GB_STYLE);
     QGridLayout *g2 = new QGridLayout(agr);
     g2->setHorizontalSpacing(12); g2->setVerticalSpacing(10);
     comboRegime = new QComboBox;
-    comboRegime->addItems({"CSA", "CSA with SQP"});
+    comboRegime->addItems({Safeguards::regimeSetting(Safeguards::Regime::CSA),
+                           Safeguards::regimeSetting(Safeguards::Regime::SqpModified),
+                           Safeguards::regimeSetting(Safeguards::Regime::SqpOriginal)});
     comboRegime->setToolTip("CSA: full INFCIRC/153 reporting (monthly ICRs, MBR, PIL).\n"
-                            "CSA with SQP: reporting reduced under the Small Quantities Protocol.");
+                            "Modified SQP (GOV/INF/276/Mod.1): initial report and annual updates, LOF information,\n"
+                            "  notification of a decision to construct a facility, inspections possible.\n"
+                            "Original SQP (1974 text): annual export/import reports; design information\n"
+                            "  180 days before nuclear material is introduced into a facility.");
+    chkCsaDate = new QCheckBox("Entry into force of the CSA / modified SQP:");
+    chkCsaDate->setToolTip("Sets the due dates of the initial report (30 days after the end of that month)\n"
+                           "and of design and LOF information for existing facilities (60 days).");
+    dateCsaEif = new QDateEdit(QDate::currentDate());
+    dateCsaEif->setCalendarPopup(true);
+    dateCsaEif->setDisplayFormat("yyyy-MM-dd");
+    connect(chkCsaDate, &QCheckBox::toggled, dateCsaEif, &QDateEdit::setEnabled);
     txtSqpDue = new QLineEdit;
     txtSqpDue->setPlaceholderText("MM-DD");
     txtSqpDue->setValidator(new QRegularExpressionValidator(QRegularExpression("^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"), txtSqpDue));
@@ -62,20 +93,25 @@ SystemSettingsWidget::SystemSettingsWidget(QWidget *parent) : QWidget(parent) {
     connect(chkApDate, &QCheckBox::toggled, dateApEif, &QDateEdit::setEnabled);
 
     g2->addWidget(new QLabel("Comprehensive Safeguards Agreement:"), 0, 0); g2->addWidget(comboRegime, 0, 1);
-    g2->addWidget(new QLabel("SQP annual report due (MM-DD):"), 1, 0);
+    QHBoxLayout *csaLay = new QHBoxLayout;
+    csaLay->addWidget(chkCsaDate);
+    csaLay->addWidget(dateCsaEif);
+    csaLay->addStretch();
+    g2->addLayout(csaLay, 1, 0, 1, 2);
+    g2->addWidget(new QLabel("SQP annual reports due (MM-DD):"), 2, 0);
     QHBoxLayout *sqpLay = new QHBoxLayout;
     sqpLay->addWidget(txtSqpDue);
     QLabel *sqpNote = new QLabel("as agreed in the Subsidiary Arrangements");
     sqpNote->setStyleSheet("color: #666; font-size: 9pt;");
     sqpLay->addWidget(sqpNote);
     sqpLay->addStretch();
-    g2->addLayout(sqpLay, 1, 1);
-    g2->addWidget(chkAP, 2, 0, 1, 2);
+    g2->addLayout(sqpLay, 2, 1);
+    g2->addWidget(chkAP, 3, 0, 1, 2);
     QHBoxLayout *apLay = new QHBoxLayout;
     apLay->addWidget(chkApDate);
     apLay->addWidget(dateApEif);
     apLay->addStretch();
-    g2->addLayout(apLay, 3, 0, 1, 2);
+    g2->addLayout(apLay, 4, 0, 1, 2);
     g2->setColumnStretch(1, 1);
     lay->addWidget(agr);
 
@@ -100,7 +136,16 @@ void SystemSettingsWidget::load() {
     if (idx < 0) comboState->setEditText(QString());
     txtAuthority->setText(s.value("Org/authority").toString());
     txtFacility->setText(s.value("Org/facility").toString());
-    comboRegime->setCurrentText(s.value("Org/regime", "CSA").toString());
+    comboRegime->setCurrentText(Safeguards::regimeSetting(Safeguards::regime()));
+    const QDate csaEif = QDate::fromString(s.value("Org/csaEntryIntoForce").toString(), "yyyy-MM-dd");
+    chkCsaDate->setChecked(csaEif.isValid());
+    dateCsaEif->setEnabled(csaEif.isValid());
+    if (csaEif.isValid()) dateCsaEif->setDate(csaEif);
+    txtVisit->setText(s.value("Org/sraVisitAddress").toString());
+    txtMail->setText(s.value("Org/sraMailAddress").toString());
+    txtOfficial->setText(s.value("Org/sraOfficial").toString());
+    txtPhone->setText(s.value("Org/sraPhone").toString());
+    txtEmail->setText(s.value("Org/sraEmail").toString());
     txtSqpDue->setText(s.value("Org/sqpAnnualDue", "01-31").toString());
     chkAP->setChecked(s.value("Org/apInForce", true).toBool());
     const QDate eif = QDate::fromString(s.value("Org/apEntryIntoForce").toString(), "yyyy-MM-dd");
@@ -128,6 +173,12 @@ void SystemSettingsWidget::save() {
     s.setValue("Org/authority", txtAuthority->text().trimmed());
     s.setValue("Org/facility", txtFacility->text().trimmed());
     s.setValue("Org/regime", comboRegime->currentText());
+    s.setValue("Org/csaEntryIntoForce", chkCsaDate->isChecked() ? dateCsaEif->date().toString("yyyy-MM-dd") : QString());
+    s.setValue("Org/sraVisitAddress", txtVisit->text().trimmed());
+    s.setValue("Org/sraMailAddress", txtMail->text().trimmed());
+    s.setValue("Org/sraOfficial", txtOfficial->text().trimmed());
+    s.setValue("Org/sraPhone", txtPhone->text().trimmed());
+    s.setValue("Org/sraEmail", txtEmail->text().trimmed());
     s.setValue("Org/sqpAnnualDue", txtSqpDue->text());
     s.setValue("Org/apInForce", chkAP->isChecked());
     s.setValue("Org/apEntryIntoForce", chkApDate->isChecked() ? dateApEif->date().toString("yyyy-MM-dd") : QString());

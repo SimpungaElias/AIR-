@@ -23,8 +23,9 @@ private:
     QComboBox *comboState;
     QLineEdit *txtAuthority, *txtFacility, *txtSqpDue;
     QComboBox *comboRegime;
-    QCheckBox *chkAP, *chkApDate;
-    QDateEdit *dateApEif;
+    QCheckBox *chkAP, *chkApDate, *chkCsaDate;
+    QDateEdit *dateApEif, *dateCsaEif;
+    QLineEdit *txtVisit, *txtMail, *txtOfficial, *txtPhone, *txtEmail;
 };
 
 #endif

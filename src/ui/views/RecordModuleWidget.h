@@ -35,6 +35,7 @@ private slots:
     void deleteSelected();
     void exportPDF();
     void exportCSV();
+    void exportForm();
     void onSelectionChanged();
     void applyFilter(const QString &text);
 

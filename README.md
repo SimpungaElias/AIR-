@@ -2,11 +2,11 @@
 
 **AIR** is a cross-platform desktop application for **Nuclear Material Accounting and Control (NMAC)**. It is built in C++ with the Qt framework. It keeps the State's nuclear material records, prepares the reports and declarations required under its safeguards agreements with the IAEA, and shows what is due and when.
 
-AIR is organised around the three safeguards instruments a State may have in force:
+AIR is organised around the three safeguards instruments a State may have in force. Report formats and time limits follow the IAEA guidance for States: *Services Series 21* (Guidance for States Implementing Comprehensive Safeguards Agreements and Additional Protocols) and *Services Series 22* (Safeguards Implementation Practices Guide for States with Small Quantities Protocols).
 
 | Menu | Instrument | Legal basis |
 |---|---|---|
-| **SQP** | Small Quantities Protocol | INFCIRC/153 para. 37; GOV/INF/276/Mod.1 |
+| **SQP** | Small Quantities Protocol (original or modified text) | INFCIRC/153 paras. 34, 37, 62; GOV/INF/276/Mod.1 |
 | **CSA** | Comprehensive Safeguards Agreement | INFCIRC/153 (Corrected), Subsidiary Arrangements Code 10 |
 | **AP** | Additional Protocol | INFCIRC/540 (Corrected) |
 
@@ -17,24 +17,29 @@ AIR is organised around the three safeguards instruments a State may have in for
 ### 1. Small Quantities Protocol (SQP)
 | Page | Purpose |
 |---|---|
-| 1.1 SQP Eligibility Monitor | Checks holdings against the para. 37 limits: 1 effective kg of special fissionable material, 10 t natural U and DU above 0.5 %, 20 t DU at or below 0.5 %, 20 t thorium. It also checks the facility condition, and flags utilisation of 80 % or more. |
-| 1.2 Initial Report | One-time declaration of all nuclear material, by location |
-| 1.3 Annual Inventory Change Report | Yearly changes, or a nil statement |
-| 1.4 Facility Decision Notification | Decision to construct or authorise a facility |
-| 1.5 Exempted Material Register | Material exempted under paras. 36–37, and de-exemptions |
+| 1.1 SQP Eligibility Monitor | Checks holdings against the para. 37 limits: 1 effective kg of special fissionable material, 10 t natural U and DU above 0.5 %, 20 t DU at or below 0.5 %, 20 t thorium. It also checks the facility condition and imports above one effective kilogram, and flags utilisation of 80 % or more. When the limits are exceeded it explains the next steps (rescission, initial report within 30 days). |
+| 1.2 Report on Nuclear Material | The IAEA form for the initial report and its updates (SVS-22 Appendix 2): entry no., general description and use, number of items, type of material, element code, weight of element in kg or g, enrichment, isotope and comments, one page per location. Choose a compound (UO2, U3O8, ThO2, uranyl nitrate …) and AIR calculates the element weight. For updates, mark lines Added, Changed or Deleted with a comment. **IAEA Form (PDF)** prints Part 1 (State and SRA) and Part 2 (one page per location, deleted lines struck through, changed lines shaded). |
+| 1.3 Inventory Changes and Annual Update | Every change during the year (received, imported, consumed, discarded, discovered, exported …), or a no-change statement, with the date the annual update is due |
+| 1.4 Export and Import Reports | The IAEA export/import form (SVS-22 Appendix 3): dates, destination or origin, transit States, chemical composition, category code, contained element, batch/lot and shipping containers. AIR says whether each transfer must be reported (34(c) material always; pre-34(c) unless non-nuclear; exports to a nuclear-weapon State voluntary) and whether advance notification is needed (more than one effective kilogram, counting shipments within three months). **IAEA Form (PDF)** prints the report. |
+| 1.5 Facility Decisions and Design Information | Modified SQP: the decision to construct or authorise a facility. Original SQP: design information 180 days before material is introduced. Due dates are calculated. |
+| 1.6 Exemption Requests and Exempted Material | Requests under paras. 36–37, de-exemption (before export or processing), and whether the material must be declared under AP Art. 2.a.(vii) |
+| 1.7 Location Information (LOFs) | Coordinates, addresses, owner/operator, use and accountancy procedures for each location; next update due (annually, 30 days after a change, 180 days before a new location receives material). Addresses are used on the IAEA form. |
+| 1.8 Special Reports (Loss or Seizure) | Loss, seizure, change in containment or delay in transfer, with the 72-hour check and the ITDB reference |
+| 1.9 IAEA Communications and Responses | IAEA letters and requests with the response each needs (e.g. 30 days for amplifications, inspector designations; none for para. 90 statements) |
 
 ### 2. Comprehensive Safeguards Agreement (CSA)
 | Page | Purpose |
 |---|---|
-| 2.1 Facility & MBA/KMP Setup | Registers of facilities and LOFs, material balance areas and key measurement points. These feed every MBA/KMP list in AIR. |
-| 2.2 Design Information Questionnaire | DIQ submissions, updates and DIV |
+| 2.1 Facility & MBA/KMP Setup | Registers of facilities and LOFs (with the date design or LOF information is due, and LOF changes within 30 days), material balance areas and key measurement points. These feed every MBA/KMP list in AIR. |
+| 2.2 Design Information (DIQ) | Design information by Subsidiary Arrangements code 3.1.1–3.1.8 (existing facilities within 60 days, DIQ 180 days before construction and before first receipt of material, changes) with the due date, and DIV |
 | 2.3 Inventory Change Report (ICR) | Receipts, shipments, losses and other changes. Increase and decrease codes post to the correct side automatically. Each line is carried into the GL, PIL, MBR and NLI (see below). |
 | 2.4 Physical Inventory Listing (PIL/LII) | Item list for each MBA, including thorium. One item per batch in stock comes from the ICR; positions, material codes and burnup are added here. |
 | 2.5 Material Balance Report (MBR) | Material balance entries with automatic MUF evaluation (book inventory against PE). The ICR totals for the reporting period and MBA are filled in. |
-| 2.6 Nuclear Losses & Special Reports | Nuclear loss items (losses LN / LD / LA come from the ICR), and para. 68 special reports |
+| 2.6 Nuclear Losses & Special Reports | Nuclear loss items (losses LN / LD / LA come from the ICR), and para. 68 / 97 special reports with the 72-hour check |
 | 2.7 Shipper/Receiver Differences | Difference, percentage and significance (more than 3σ) |
-| 2.8 International Transfer Notifications | Imports and exports, with the one-effective-kilogram check (para. 104) |
+| 2.8 International Transfer Notifications | Paras. 92–95: one effective kilogram, counting shipments to or from the same State within three months; exports notified two weeks before preparation for shipping, imports before responsibility passes; recipient confirmation within three months for exports to a nuclear-weapon State |
 | 2.9 General Ledger | Chronological accountancy record with running balance. Every ICR line is posted automatically. |
+| 2.10 IAEA Communications and Responses | Requests for amplification (30 days), designations, visas, inspection notices, book inventory statements and para. 90 statements |
 
 **One entry, every report.** A line entered once in the ICR updates, at the same time:
 
@@ -52,23 +57,25 @@ The CSA screens (ICR, PIL, MBR, NLI, GL) all have the same actions: **Add Record
 ### 3. Additional Protocol (AP)
 | Page | Article |
 |---|---|
-| 3.1 Fuel-Cycle R&D | 2.a.(i), 2.a.(ii), 2.b.(i) |
-| 3.2 Site Description | 2.a.(iii) |
-| 3.3 Annex I Manufacturing | 2.a.(iv) |
-| 3.4 Mines and Concentration Plants | 2.a.(v) |
-| 3.5 Source Material | 2.a.(vi) |
-| 3.6 Exempted and Terminated Material | 2.a.(vii) |
+| 3.1 Fuel-Cycle R&D | 2.a.(i), 2.a.(ii), 2.b.(i) — one entry per organisation and location, including abroad |
+| 3.2 Site Declarations | 2.a.(iii) — every building with use, contents, floors, floor area, map reference and change since the last declaration |
+| 3.3 Annex I Manufacturing | 2.a.(iv) — scale as previous 12 months' production or capacity and utilisation; final declaration when an activity stops |
+| 3.4 Mines and Concentration Plants | 2.a.(v) — capacity (zero for closed mines), State production; individual production within 60 days of a request |
+| 3.5 Pre-34(c) Source Material | 2.a.(vi)(a)–(c) — AIR decides if each line is declarable: more than 10 t U / 20 t Th at a location, more than 1 t when the State total exceeds that, and exports or imports adding up over the year |
+| 3.6 Exempted Material | 2.a.(vii) — para. 37 material, and para. 36(b) material not in end-use form above the para. 37 quantities |
 | 3.7 Intermediate and High-Level Waste | 2.a.(viii), 3.e (declared 180 days before processing) |
-| 3.8 Annex II Exports | 2.a.(ix), 3.d (quarterly, within 60 days) |
-| 3.9 Ten-Year Fuel-Cycle Plans | 2.a.(x) |
-| 3.10 Complementary Access Log | Arts. 4–6 |
-| 3.11 Declaration Calendar | Every deadline that applies to the State: AP initial and annual (15 May) declarations, quarterly Annex II reports, waste notices, monthly ICRs, the SQP annual report, special reports and transfer notifications. Each is shown as submitted, due soon or overdue. |
+| 3.8 Annex II Equipment and Material | 2.a.(ix), 3.d (quarterly, within 60 days); import confirmations within 60 days of a request |
+| 3.9 Ten-Year Fuel-Cycle Plans | 2.a.(x) — from exploration to feasibility study, approved, cancelled |
+| 3.10 Complementary Access Log | Arts. 4–6 — 24-hour or 2-hour notice checked |
+| 3.11 IAEA Communications and Responses | Art. 2.c and 4.d letters, complementary access notices, requests, visas and designations |
+| 3.12 Declaration Checklist | Every article answered (updated information, no change, nothing to declare); AIR compares the answer with the register lines for the year |
+| 3.13 Declaration Calendar | Every deadline that applies to the State: initial reports (30 days after the month of entry into force), design and LOF information, AP initial and annual (15 May) declarations, quarterly Annex II reports, waste notices, monthly ICRs, the MBR (30 days after the physical inventory), SQP annual updates and export/import reports, special reports (72 hours), transfer notifications and replies to the IAEA. Each is shown as submitted, due soon or overdue. |
 
 ### Shared functions
 - **Home dashboard**, specific to each role: data-integrity status, upcoming declarations and agreement status. Admin, Inspector and CSA Operator see previews of the ledger and the MBR; SQP and AP Operators see an overview of their own registers.
 - **Material codes** (Code 10), and **PDF / CSV export** of every register and report.
 - **Audit Trail** (Admin only): every sign-in, change, deletion, export and refused action.
-- **Administration**: user management, backup and restore, and System Settings (State, safeguards authority, default facility, agreements in force).
+- **Administration**: user management, backup and restore, and System Settings (State, safeguards authority and its contact details for Part 1 of IAEA reports, default facility, agreements in force — CSA, modified SQP or original SQP — and entry-into-force dates).
 
 ---
 
@@ -77,9 +84,9 @@ The CSA screens (ICR, PIL, MBR, NLI, GL) all have the same actions: **Add Record
 | Role | Access |
 |---|---|
 | **Admin** | Everything: all agreements, users and roles, the Audit Trail, backup/restore, System Settings |
-| **SQP Operator** | Read-write on the SQP pages (1.1–1.5) and SQP deadlines only |
-| **CSA Operator** | Read-write on the CSA pages (2.1–2.9) and CSA deadlines only |
-| **AP Operator** | Read-write on the AP pages (3.1–3.10) and AP deadlines only |
+| **SQP Operator** | Read-write on the SQP pages (1.1–1.9) and SQP deadlines only |
+| **CSA Operator** | Read-write on the CSA pages (2.1–2.10) and CSA deadlines only |
+| **AP Operator** | Read-write on the AP pages (3.1–3.12) and AP deadlines only |
 | **Inspector** | Read-only on all agreements; exports reports. No Audit Trail. |
 
 An operator does not see the menus, deadlines or Home information of the other agreements. Changes and deletions need the user's password again. Permissions are enforced in the user interface and again in the database layer. A refused write is recorded in the audit trail. Accounts created by earlier versions with the role Operator become CSA Operators.
@@ -109,7 +116,7 @@ chmod +x AIR-Linux.AppImage
 
 ### First launch
 1. Sign in as `admin` with password `Admin@123`. AIR requires you to choose a new password before it continues.
-2. Open **Administration → System Settings**. Set the State, the safeguards authority and the default facility. Select the agreements in force: CSA, or CSA with SQP; whether the AP is in force; and its entry-into-force date.
+2. Open **Administration → System Settings**. Set the State, the safeguards authority and the default facility. Enter the SRA contact details used on IAEA forms. Select the agreements in force: CSA, CSA with the modified SQP, or CSA with the original SQP, and the entry-into-force date; whether the AP is in force, and its entry-into-force date.
 3. Under **CSA → 2.1**, register your facilities, MBAs and KMPs.
 4. Under **Administration → User Management**, create an account for each operator (choose SQP, CSA or AP Operator) and Inspector.
 

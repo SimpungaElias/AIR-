@@ -193,7 +193,7 @@ void HomeWidget::refreshCards() {
 
     // Agreements
     QSettings s;
-    const QString regime = s.value("Org/regime", "CSA").toString();
+    const Safeguards::Regime regime = Safeguards::regime();
     const bool ap = s.value("Org/apInForce", true).toBool();
     QString agr = QString("<b>State:</b> %1<br>").arg(Theme::stateName().isEmpty()
                      ? QString("<span style='color:#e67e22;'>not set — see System Settings</span>")
@@ -202,23 +202,24 @@ void HomeWidget::refreshCards() {
                                                 : QString("%1 Status").arg(agreement));
     if (agreement == Agreements::AP) {
         agr += QString("<b>Additional Protocol:</b> %1<br>").arg(ap ? "in force" : "not in force");
-        agr += "<b>Your role:</b> AP Operator — Article 2 declarations (3.1–3.10)";
+        agr += "<b>Your role:</b> AP Operator — Article 2 declarations (3.1–3.12)";
         cardAgreements->setText(agr);
         return;
     }
     if (agreement == Agreements::CSA) {
-        agr += QString("<b>CSA:</b> %1<br>").arg(regime == "CSA with SQP" ? "in force, with SQP" : "in force (full reporting)");
-        agr += "<b>Your role:</b> CSA Operator — nuclear material accountancy and reports (2.1–2.9)";
+        agr += QString("<b>Regime:</b> %1<br>").arg(Safeguards::regimeText(regime));
+        agr += "<b>Your role:</b> CSA Operator — nuclear material accountancy and reports (2.1–2.10)";
         cardAgreements->setText(agr);
         return;
     }
     if (agreement != Agreements::SQP) {
-        agr += QString("<b>CSA:</b> %1<br>").arg(regime == "CSA with SQP" ? "in force, with SQP" : "in force (full reporting)");
+        agr += QString("<b>Regime:</b> %1<br>").arg(Safeguards::regimeText(regime));
         agr += QString("<b>AP:</b> %1").arg(ap ? "in force" : "not in force");
     } else {
-        agr += QString("<b>SQP:</b> %1").arg(regime == "CSA with SQP" ? "in force" : "not in force (full CSA reporting)");
+        agr += QString("<b>SQP:</b> %1").arg(Safeguards::sqpInForce() ? Safeguards::regimeText(regime)
+                                                                      : QString("not in force (full CSA reporting)"));
     }
-    if (regime == "CSA with SQP" || agreement == Agreements::SQP) {
+    if (Safeguards::sqpInForce() || agreement == Agreements::SQP) {
         const auto res = Safeguards::evaluateSqpEligibility(Safeguards::HoldingsSource::PhysicalInventory);
         QString colour = "#27ae60";
         if (res.state == Safeguards::EligibilityState::Approaching) colour = "#e67e22";

@@ -63,9 +63,9 @@ private:
     MBRWidget *mbrWidget;
     AdminWidget *adminWidget;
     BackupRestoreWidget *backupWidget;
-    QWidget *sqpPages[5];
-    QWidget *csaPages[9];
-    QWidget *apPages[11];
+    QWidget *sqpPages[9];
+    QWidget *csaPages[10];
+    QWidget *apPages[13];
     QWidget *auditPage;
     QWidget *settingsPage;
 };

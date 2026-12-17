@@ -13,6 +13,16 @@
 // =============================================================================
 namespace Safeguards {
 
+// ── Agreements in force (System Settings) ────────────────────────────────────
+// Original SQP (1974 text): no initial report, design information 180 days
+// before material enters a facility. Modified SQP (GOV/INF/276/Mod.1): initial
+// report and annual updates, decision to construct notified, inspections.
+enum class Regime { CSA, SqpModified, SqpOriginal };
+Regime regime();
+bool sqpInForce();
+QString regimeSetting(Regime r);     // value stored in Org/regime
+QString regimeText(Regime r);        // short description for screens
+
 // ── SQP eligibility ──────────────────────────────────────────────────────────
 struct EligibilityLine {
     QString category;    // para. 37 sub-paragraph

@@ -25,7 +25,7 @@ DeclarationCalendarWidget::DeclarationCalendarWidget(QWidget *parent) : QWidget(
     lay->setContentsMargins(15, 15, 15, 15);
     lay->setSpacing(10);
 
-    QLabel *title = new QLabel("<h2>3.11 &nbsp;Declaration Calendar</h2>");
+    QLabel *title = new QLabel("<h2>3.13 &nbsp;Declaration Calendar</h2>");
     title->setStyleSheet(Theme::TITLE_STYLE);
     lay->addWidget(title);
     QLabel *legal = new QLabel("<b>AP</b> &nbsp;·&nbsp; INFCIRC/540 Art. 3, with the SQP / CSA reports that apply");
@@ -91,7 +91,7 @@ void DeclarationCalendarWidget::showEvent(QShowEvent *e) {
 
 void DeclarationCalendarWidget::refresh() {
     QSettings s;
-    const QString regime = s.value("Org/regime", "CSA").toString();
+    const QString regime = Safeguards::regimeText(Safeguards::regime());
     const bool ap = s.value("Org/apInForce", true).toBool();
     lblRegime->setText(QString("Regime: %1%2").arg(regime, ap ? " + Additional Protocol" : ""));
 
