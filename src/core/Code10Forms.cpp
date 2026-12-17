@@ -323,7 +323,113 @@ void accountancy(QStringList &cells, const QString &element, double grams, doubl
           << (uranium ? QStringLiteral("G") : QString());
 }
 
-void attachSignature(Report &r) {
+int entryRank(const QString &name) {
+    if (name == "PB") return 0;
+    if (DatabaseManager::isIncreaseCode(name)) return 1;
+    if (DatabaseManager::isDecreaseCode(name)) return 2;
+    if (name == "BA") return 3;
+    if (name == "PE") return 4;
+    if (name == "MF") return 5;
+    return 6;
+}
+
+// The reporting order of the lines of each form.
+bool lineBefore(Form f, const QStringList &a, const QStringList &b) {
+    auto at = [](const QStringList &l, int i) { return i < l.size() ? l[i] : QString(); };
+    if (f == Form::ICR) return at(a, 2) < at(b, 2);                                    // date
+    if (f == Form::PIR) return QStringList{at(a, 2), at(a, 3)} < QStringList{at(b, 2), at(b, 3)};  // KMP, batch
+    const int ea = elementOrder(at(a, 4)), eb = elementOrder(at(b, 4));                // element, entry
+    if (ea != eb) return ea < eb;
+    return entryRank(at(a, 2)) < entryRank(at(b, 2));
+}
+
+// Adds a line from the operator's records.
+void addOperatorLine(Report &r, const QStringList &cells, const QString &source, const QString &label) {
+    LineInfo info;
+    info.origin = LineInfo::Operator;
+    info.source = source;
+    info.sourceLabel = label;
+    info.operatorCells = cells;
+    r.lines << cells;
+    r.info << info;
+}
+
+bool sameLine(const QStringList &a, const QStringList &b) {
+    // The entry number is given by the position of the line: leave it out.
+    return a.mid(1) == b.mid(1);
+}
+
+// Applies the inspector's corrections, puts the lines in reporting order,
+// numbers them and checks the signature.
+void finish(Report &r) {
+    const int width = columnNames(r.form).size();
+    QMap<QString, int> bySource;
+    for (int i = 0; i < r.info.size(); ++i) bySource.insert(r.info[i].source, i);
+    QSet<int> removed;
+    for (const RegulatorEdit &e : DatabaseManager::instance().regulatorEdits(r.editKey)) {
+        QStringList cells = e.cells;
+        while (cells.size() < width) cells << QString();
+        if (e.action == "ADD") {
+            LineInfo info;
+            info.origin = LineInfo::Added;
+            info.sourceLabel = "Added by the State Safeguards Inspector";
+            info.editId = e.id;
+            info.editedBy = e.editedBy;
+            info.intact = e.intact;
+            r.lines << cells;
+            r.info << info;
+            continue;
+        }
+        const int i = bySource.value(e.sourceRef, -1);
+        if (i < 0) {
+            // The operator's line is gone: the correction no longer applies.
+            LineInfo info;
+            info.origin = LineInfo::Removed;
+            info.source = e.sourceRef;
+            info.sourceLabel = "The operator's line no longer exists";
+            info.editId = e.id;
+            info.editedBy = e.editedBy;
+            info.sourceGone = true;
+            info.intact = e.intact;
+            r.removed << (e.action == "EDIT" ? cells : e.baseCells);
+            r.removedInfo << info;
+            continue;
+        }
+        LineInfo &info = r.info[i];
+        info.editId = e.id;
+        info.editedBy = e.editedBy;
+        info.intact = e.intact;
+        info.conflict = !e.baseCells.isEmpty() && !sameLine(e.baseCells, info.operatorCells);
+        if (e.action == "DELETE") { removed.insert(i); continue; }
+        info.origin = LineInfo::Edited;
+        r.lines[i] = cells;
+    }
+    QList<QStringList> lines;
+    QList<LineInfo> infos;
+    for (int i = 0; i < r.lines.size(); ++i) {
+        if (removed.contains(i)) {
+            LineInfo info = r.info[i];
+            info.origin = LineInfo::Removed;
+            r.removed << info.operatorCells;
+            r.removedInfo << info;
+        } else {
+            lines << r.lines[i];
+            infos << r.info[i];
+        }
+    }
+    QList<int> order;
+    for (int i = 0; i < lines.size(); ++i) order << i;
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return lineBefore(r.form, lines[a], lines[b]); });
+    r.lines.clear();
+    r.info.clear();
+    for (int i : order) {
+        QStringList cells = lines[i];
+        while (cells.size() < width) cells << QString();
+        cells[0] = QString::number(r.lines.size() + 1);
+        r.lines << cells;
+        r.info << infos[i];
+    }
+
     QString d, name, at;
     if (!DatabaseManager::instance().regulatorSignature(signatureKey(r), &d, &name, &at)) return;
     if (d == digest(r)) { r.signature = name; r.signedAt = at; }
@@ -338,15 +444,15 @@ QMap<QString, QString> kmpMbas() {
     return out;
 }
 
-struct PilItem { QString kmp, batch, desc, element; double grams = 0, fissile = 0; int items = 0; };
+struct PilItem { int id = 0; QString kmp, batch, desc, element; double grams = 0, fissile = 0; int items = 0; };
 
 QList<PilItem> pilItems(const QString &mba) {
     QList<PilItem> out;
     const QMap<QString, QString> kmpMba = kmpMbas();
     const bool single = DatabaseManager::instance().registeredMBAs().size() <= 1;
     QSqlQuery q(QSqlDatabase::database());
-    q.exec("SELECT l.kmp, l.batch, l.desc, l.element, l.weight_elem, l.weight_fissile, l.weight_pu, "
-           "b.mba AS bmba, b.physical_form, "
+    q.exec("SELECT l.id, l.kmp, l.batch, l.desc, l.element, l.weight_elem, l.weight_fissile, l.weight_pu, "
+           "COALESCE(NULLIF(l.mba, ''), b.mba) AS bmba, b.physical_form, "
            "(SELECT COALESCE(SUM(CASE WHEN h.increase_u > 0 THEN h.items_count ELSE -h.items_count END), 0) "
            "   FROM history h WHERE h.batch_id = b.id) AS items "
            "FROM lii_manual l LEFT JOIN batches b ON b.batch_number = l.batch "
@@ -359,6 +465,7 @@ QList<PilItem> pilItems(const QString &mba) {
             if (where.isEmpty() && !single) continue;
         }
         PilItem it;
+        it.id = q.value("id").toInt();
         it.kmp = q.value("kmp").toString().trimmed();
         it.batch = q.value("batch").toString().trimmed();
         it.desc = q.value("desc").toString().trimmed();
@@ -434,6 +541,11 @@ QString digest(const Report &r) {
                                                         QCryptographicHash::Sha256).toHex());
 }
 
+QString editKey(Form f, const QString &mba, const QDate &from, const QDate &to) {
+    const QString period = f == Form::PIR ? yymmdd(from) : yymmdd(from) + "-" + yymmdd(to);
+    return QStringList{shortName(f), mba.trimmed(), period}.join('|');
+}
+
 QString signatureKey(const Report &r) {
     const QString period = r.form == Form::PIR ? yymmdd(r.date) : yymmdd(r.from) + "-" + yymmdd(r.to);
     return QStringList{shortName(r.form), r.mba, period, r.reportNo}.join('|');
@@ -446,9 +558,10 @@ Report buildIcr(const QString &mba, const QDate &from, const QDate &to, const QS
     r.form = Form::ICR;
     r.from = from; r.to = to;
     fillHeader(r, mba, reportNo);
+    r.editKey = editKey(Form::ICR, r.mba, from, to);
 
     QSqlQuery q(QSqlDatabase::database());
-    q.prepare("SELECT h.record_date, h.change_type, h.items_count, h.increase_u, h.decrease_u, h.weight_iso, "
+    q.prepare("SELECT h.id, h.record_date, h.change_type, h.items_count, h.increase_u, h.decrease_u, h.weight_iso, "
               "h.element_code, COALESCE(NULLIF(h.mba, ''), b.mba) AS mba, COALESCE(NULLIF(h.kmp, ''), b.kmp) AS kmp, "
               "h.to_mba, h.from_mba, b.batch_number, b.physical_form, b.element "
               "FROM history h LEFT JOIN batches b ON b.id = h.batch_id "
@@ -474,7 +587,7 @@ Report buildIcr(const QString &mba, const QDate &from, const QDate &to, const QS
         if (isShipment(code)) toMba = codeOf(q.value("to_mba").toString());
 
         QStringList cells;
-        cells << QString::number(++n) << QString()
+        cells << QString() << QString()
               << yymmdd(QDate::fromString(q.value("record_date").toString().left(10), "yyyy-MM-dd"))
               << fromMba << toMba << code << q.value("kmp").toString().trimmed()
               << q.value("batch_number").toString().trimmed() << itemsText(q.value("items_count").toInt())
@@ -484,12 +597,14 @@ Report buildIcr(const QString &mba, const QDate &from, const QDate &to, const QS
         // measured; every other change is measured at the MBA (M).
         cells << (isReceipt(code) ? QStringLiteral("N") : QStringLiteral("M"))
               << QString() << QString() << QString();
-        r.lines << cells;
+        const int id = q.value("id").toInt();
+        addOperatorLine(r, cells, QString("ICD:%1").arg(id), QString("ICD line #%1 (CSA 2.3)").arg(id));
+        ++n;
     }
     r.note = QString("%1 line(s) from the Inventory Change Document (CSA 2.3) dated %2 to %3%4.")
              .arg(n).arg(from.toString("yyyy-MM-dd"), to.toString("yyyy-MM-dd"),
                   r.mba.isEmpty() ? QString(" (all MBAs)") : QString(" in MBA %1").arg(r.mba));
-    attachSignature(r);
+    finish(r);
     return r;
 }
 
@@ -498,17 +613,19 @@ Report buildPir(const QString &mba, const QDate &date, const QString &reportNo) 
     r.form = Form::PIR;
     r.date = date;
     fillHeader(r, mba, reportNo);
+    r.editKey = editKey(Form::PIR, r.mba, date, date);
     int n = 0;
     for (const PilItem &it : pilItems(r.mba)) {
         QStringList cells;
-        cells << QString::number(++n) << QString() << it.kmp << it.batch << itemsText(it.items) << it.desc;
+        cells << QString() << QString() << it.kmp << it.batch << itemsText(it.items) << it.desc;
         accountancy(cells, it.element, it.grams, it.fissile);
         cells << QStringLiteral("M") << QString() << QString() << QString();
-        r.lines << cells;
+        addOperatorLine(r, cells, QString("PIL:%1").arg(it.id), QString("PIL item #%1 (CSA 2.4)").arg(it.id));
+        ++n;
     }
     r.note = QString("%1 item(s) from the operator's Physical Inventory Listing (CSA 2.4)%2.")
              .arg(n).arg(r.mba.isEmpty() ? QString() : QString(" for MBA %1").arg(r.mba));
-    attachSignature(r);
+    finish(r);
     return r;
 }
 
@@ -517,111 +634,130 @@ Report buildMbr(const QString &mba, const QDate &from, const QDate &to, const QS
     r.form = Form::MBR;
     r.from = from; r.to = to;
     fillHeader(r, mba, reportNo);
+    r.editKey = editKey(Form::MBR, r.mba, from, to);
+    const QString f = from.toString("yyyy-MM-dd"), t = to.toString("yyyy-MM-dd");
 
-    struct Line { QString name, element; double grams = 0, fissile = 0; bool zero = false; };
-    QList<Line> lines;
-
-    // 1. The operator's MBR (CSA 2.5) when it is for the same MBA and period.
-    QSettings s;
-    const bool sameAsOperator = s.value("MBR/mba").toString().trimmed() == r.mba
-        && s.value("MBR/periodFrom").toString() == from.toString("yyyy-MM-dd")
-        && s.value("MBR/periodTo").toString() == to.toString("yyyy-MM-dd");
-    if (sameAsOperator) {
-        QSqlQuery q = DatabaseManager::instance().getMBREntries();
-        while (q.next()) {
-            Line l;
-            l.name = q.value("entry_name").toString().trimmed().toUpper();
-            l.element = elementCode(q.value("element").toString());
-            const double factor = q.value("unit").toString().trimmed().toUpper() == "KG" ? 1000.0 : 1.0;
-            l.grams = q.value("weight").toDouble() * factor;
-            l.fissile = q.value("fissile").toDouble() * factor;
-            l.zero = true;
-            lines << l;
+    // 1. The changes booked in the ICD: the balance before the period (PB) and
+    //    the totals per change code in the period, for each element.
+    struct Amount { double grams = 0, fissile = 0; };
+    struct Element {
+        Amount pb;
+        QMap<QString, Amount> changes;       // ICD totals per code
+        QMap<QString, QList<QPair<int, Amount>>> entered;   // operator's MBR lines per entry name
+    };
+    QMap<QString, Element> el;
+    QString lastDate;
+    QSqlQuery q(QSqlDatabase::database());
+    q.exec("SELECT h.record_date, h.change_type, h.increase_u, h.decrease_u, h.weight_iso, h.element_code, "
+           "COALESCE(NULLIF(h.mba, ''), b.mba) AS mba, b.element "
+           "FROM history h LEFT JOIN batches b ON b.id = h.batch_id ORDER BY h.record_date, h.id");
+    while (q.next()) {
+        if (!r.mba.isEmpty() && q.value("mba").toString().trimmed() != r.mba) continue;
+        const QString d = q.value("record_date").toString().left(10);
+        if (d > lastDate) lastDate = d;
+        if (d > t) continue;
+        QString e = elementCode(q.value("element_code").toString());
+        if (e.isEmpty()) e = elementCode(q.value("element").toString());
+        const double inc = q.value("increase_u").toDouble(), dec = q.value("decrease_u").toDouble();
+        const double iso = q.value("weight_iso").toDouble();
+        if (d < f) {
+            el[e].pb.grams += inc - dec;
+            el[e].pb.fissile += (inc > 0 ? 1.0 : -1.0) * iso;
+            continue;
         }
-        // One element after the other, each in reporting order.
-        std::stable_sort(lines.begin(), lines.end(), [](const Line &a, const Line &b) {
-            return elementOrder(a.element) < elementOrder(b.element);
-        });
-        r.note = QString("%1 line(s) of the operator's Material Balance Report (CSA 2.5) for this MBA and period.")
-                 .arg(lines.size());
+        Amount &c = el[e].changes[q.value("change_type").toString().left(2).toUpper()];
+        c.grams += inc > 0 ? inc : dec;
+        c.fissile += iso;
     }
 
-    // 2. Otherwise the balance is worked out from the ICD lines of the MBA.
-    if (lines.isEmpty()) {
-        struct Acc { double pb = 0, pbF = 0; QMap<QString, QPair<double, double>> changes; };
-        QMap<QString, Acc> acc;
-        QString lastDate;
-        QSqlQuery q(QSqlDatabase::database());
-        q.exec("SELECT h.record_date, h.change_type, h.increase_u, h.decrease_u, h.weight_iso, h.element_code, "
-               "COALESCE(NULLIF(h.mba, ''), b.mba) AS mba, b.element "
-               "FROM history h LEFT JOIN batches b ON b.id = h.batch_id ORDER BY h.record_date, h.id");
-        const QString f = from.toString("yyyy-MM-dd"), t = to.toString("yyyy-MM-dd");
-        while (q.next()) {
-            if (!r.mba.isEmpty() && q.value("mba").toString().trimmed() != r.mba) continue;
-            const QString d = q.value("record_date").toString().left(10);
-            if (d > lastDate) lastDate = d;
-            if (d > t) continue;
-            QString e = elementCode(q.value("element_code").toString());
-            if (e.isEmpty()) e = elementCode(q.value("element").toString());
-            const double inc = q.value("increase_u").toDouble(), dec = q.value("decrease_u").toDouble();
-            const double sign = inc > 0 ? 1.0 : -1.0;
-            const double iso = sign * q.value("weight_iso").toDouble();
-            Acc &a = acc[e];
-            if (d < f) { a.pb += inc - dec; a.pbF += iso; continue; }
-            auto &c = a.changes[q.value("change_type").toString().left(2).toUpper()];
-            c.first += inc > 0 ? inc : dec;
-            c.second += q.value("weight_iso").toDouble();
-        }
-        // The ending physical inventory is the operator's listing, when no change
-        // was booked after the end of the period.
-        const bool listingIsEnding = !lastDate.isEmpty() && lastDate <= t;
-        QMap<QString, QPair<double, double>> ending;
-        if (listingIsEnding)
-            for (const PilItem &it : pilItems(r.mba)) {
-                ending[it.element].first += it.grams;
-                ending[it.element].second += it.fissile;
-            }
-        QStringList elements = acc.keys();
-        for (const QString &e : ending.keys()) if (!elements.contains(e)) { elements << e; acc[e]; }
-        std::sort(elements.begin(), elements.end(),
-                  [](const QString &a, const QString &b) { return elementOrder(a) < elementOrder(b); });
-        for (const QString &e : elements) {
-            const Acc &a = acc[e];
-            double ba = a.pb, baF = a.pbF;
-            lines << Line{"PB", e, a.pb, a.pbF, true};
-            QStringList codes = a.changes.keys();
-            std::stable_sort(codes.begin(), codes.end(), [](const QString &x, const QString &y) {
-                const bool xi = DatabaseManager::isIncreaseCode(x), yi = DatabaseManager::isIncreaseCode(y);
-                return xi != yi ? xi : x < y;
-            });
-            for (const QString &c : codes) {
-                const auto v = a.changes[c];
-                const double sign = DatabaseManager::isIncreaseCode(c) ? 1.0 : -1.0;
-                ba += sign * v.first; baF += sign * v.second;
-                lines << Line{c, e, v.first, v.second, true};
-            }
-            lines << Line{"BA", e, ba, baF, true};
-            if (listingIsEnding) {
-                const auto pe = ending.value(e);
-                lines << Line{"PE", e, pe.first, pe.second, true};
-                lines << Line{"MF", e, pe.first - ba, pe.second - baF, true};
-            }
-        }
-        r.note = QString("Balance worked out from the Inventory Change Document (CSA 2.3)%1. %2")
-                 .arg(r.mba.isEmpty() ? QString() : QString(" for MBA %1").arg(r.mba),
-                      listingIsEnding ? QString("PE is the operator's Physical Inventory Listing (CSA 2.4).")
-                                      : QString("PE and MF are left out: changes were booked after the period."));
+    // 2. What the operator entered in the MBR (CSA 2.5) for this MBA and
+    //    period: PB, PE, BA, MF and changes not in the ICD. Lines the MBR
+    //    screen totals from the ICD are counted in step 1.
+    int entered = 0;
+    QSqlQuery m(QSqlDatabase::database());
+    m.prepare("SELECT id, entry_name, element, weight, unit, fissile FROM mbr_entries "
+              "WHERE COALESCE(source, '') NOT LIKE 'ICR:%' AND COALESCE(mba, '') = ? "
+              "AND COALESCE(period_from, '') = ? AND COALESCE(period_to, '') = ? ORDER BY id");
+    m.addBindValue(r.mba); m.addBindValue(f); m.addBindValue(t);
+    m.exec();
+    while (m.next()) {
+        const double factor = m.value("unit").toString().trimmed().toUpper() == "KG" ? 1000.0 : 1.0;
+        Amount a{m.value("weight").toDouble() * factor, m.value("fissile").toDouble() * factor};
+        el[elementCode(m.value("element").toString())].entered[m.value("entry_name").toString().trimmed().toUpper()]
+            << qMakePair(m.value("id").toInt(), a);
+        ++entered;
     }
 
-    int n = 0;
-    for (const Line &l : lines) {
+    // 3. The ending physical inventory from the PIL, when nothing was booked
+    //    after the end of the period.
+    const bool listingIsEnding = lastDate.isEmpty() || lastDate <= t;
+    QMap<QString, Amount> listing;
+    if (listingIsEnding)
+        for (const PilItem &it : pilItems(r.mba)) {
+            listing[it.element].grams += it.grams;
+            listing[it.element].fissile += it.fissile;
+            el[it.element];
+        }
+
+    auto line = [&](const QString &name, const QString &e, const Amount &a, const QString &source, const QString &label) {
         QStringList cells;
-        cells << QString::number(++n) << QString() << l.name << QString();
-        accountancy(cells, l.element, l.grams, l.fissile, l.zero);
+        cells << QString() << QString() << name << QString();
+        accountancy(cells, e, a.grams, a.fissile, true);
         cells << QString() << QString() << QString();
-        r.lines << cells;
+        addOperatorLine(r, cells, source, label);
+    };
+    auto enteredLine = [&](const QString &name, const QString &e, const QPair<int, Amount> &p) {
+        line(name, e, p.second, QString("MBR:%1").arg(p.first), QString("MBR entry #%1 (CSA 2.5)").arg(p.first));
+    };
+    const QString calc = "Worked out from the ICD (CSA 2.3) and PIL (CSA 2.4)";
+    for (auto it = el.begin(); it != el.end(); ++it) {
+        const QString e = it.key();
+        if (e.isEmpty()) continue;
+        Element &x = it.value();
+        // PB: entered, else the ICD balance before the period.
+        Amount pb = x.pb;
+        if (x.entered.contains("PB")) {
+            pb = Amount();
+            for (const auto &p : x.entered.value("PB")) { enteredLine("PB", e, p); pb.grams += p.second.grams; pb.fissile += p.second.fissile; }
+        } else line("PB", e, pb, QString("CALC:PB:%1").arg(e), calc);
+        // Changes: ICD totals, and changes entered in the MBR only.
+        Amount book = pb;
+        auto book_add = [&](const QString &code, const Amount &a) {
+            const double sign = DatabaseManager::isDecreaseCode(code) ? -1.0 : 1.0;
+            book.grams += sign * a.grams;
+            book.fissile += sign * a.fissile;
+        };
+        for (auto c = x.changes.cbegin(); c != x.changes.cend(); ++c) {
+            line(c.key(), e, c.value(), QString("CALC:%1:%2").arg(c.key(), e), calc);
+            book_add(c.key(), c.value());
+        }
+        for (auto en = x.entered.cbegin(); en != x.entered.cend(); ++en) {
+            if (QStringList{"PB", "BA", "PE", "MF"}.contains(en.key())) continue;
+            for (const auto &p : en.value()) { enteredLine(en.key(), e, p); book_add(en.key(), p.second); }
+        }
+        // BA: entered, else the book balance.
+        if (x.entered.contains("BA")) for (const auto &p : x.entered.value("BA")) enteredLine("BA", e, p);
+        else line("BA", e, book, QString("CALC:BA:%1").arg(e), calc);
+        // PE: entered, else the PIL total; MF = PE - BA.
+        bool havePe = false;
+        Amount pe;
+        if (x.entered.contains("PE")) {
+            havePe = true;
+            for (const auto &p : x.entered.value("PE")) { enteredLine("PE", e, p); pe.grams += p.second.grams; pe.fissile += p.second.fissile; }
+        } else if (listingIsEnding) {
+            havePe = true;
+            pe = listing.value(e);
+            line("PE", e, pe, QString("CALC:PE:%1").arg(e), calc);
+        }
+        if (x.entered.contains("MF")) for (const auto &p : x.entered.value("MF")) enteredLine("MF", e, p);
+        else if (havePe)
+            line("MF", e, Amount{pe.grams - book.grams, pe.fissile - book.fissile}, QString("CALC:MF:%1").arg(e), calc);
     }
-    attachSignature(r);
+    r.note = QString("PB, changes, BA, PE and MF%1 from the ICD (CSA 2.3) and PIL (CSA 2.4), with %2 line(s) "
+                     "entered in the operator's MBR (CSA 2.5) for this MBA and period.%3")
+             .arg(r.mba.isEmpty() ? QString() : QString(" of MBA %1").arg(r.mba)).arg(entered)
+             .arg(listingIsEnding ? QString() : QString(" PE and MF are left out: changes were booked after the period."));
+    finish(r);
     return r;
 }
 

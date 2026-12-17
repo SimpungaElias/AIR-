@@ -33,8 +33,8 @@ AIR is organised around the three safeguards instruments a State may have in for
 | 2.1 Facility & MBA/KMP Setup | Registers of facilities and LOFs (with the date design or LOF information is due, and LOF changes within 30 days), material balance areas and key measurement points. These feed every MBA/KMP list in AIR. |
 | 2.2 Design Information (DIQ) | Design information by Subsidiary Arrangements code 3.1.1–3.1.8 (existing facilities within 60 days, DIQ 180 days before construction and before first receipt of material, changes) with the due date, and DIV |
 | 2.3 Inventory Change Document (ICD) | The facility's record of receipts, shipments, losses and other changes. Increase and decrease codes post to the correct side automatically. Each line is carried into the GL, PIL, MBR and NLI (see below), and into the regulator's ICR (R.1). |
-| 2.4 Physical Inventory Listing (PIL/LII) | Item list for each MBA, including thorium. One item per batch in stock comes from the ICD; positions, material codes and burnup are added here. |
-| 2.5 Material Balance Report (MBR) | Material balance entries with automatic MUF evaluation (book inventory against PE). The ICD totals for the reporting period and MBA are filled in. |
+| 2.4 Physical Inventory Listing (PIL/LII) | Item list for each MBA, including thorium. One item per batch in stock comes from the ICD; positions, material codes and burnup are added here. Each item carries its MBA, so it goes to the PIR of that MBA. |
+| 2.5 Material Balance Report (MBR) | Material balance entries with automatic MUF evaluation (book inventory against PE). The ICD totals for the reporting period and MBA are filled in. Each entry keeps the MBA and period it was entered for. |
 | 2.6 Nuclear Losses & Special Reports | Nuclear loss items (losses LN / LD / LA come from the ICD), and para. 68 / 97 special reports with the 72-hour check |
 | 2.7 Shipper/Receiver Differences | Difference, percentage and significance (more than 3σ) |
 | 2.8 International Transfer Notifications | Paras. 92–95: one effective kilogram, counting shipments to or from the same State within three months; exports notified two weeks before preparation for shipping, imports before responsibility passes; recipient confirmation within three months for exports to a nuclear-weapon State |
@@ -61,9 +61,17 @@ The CSA screens (ICD, PIL, MBR, NLI, GL) all have the same actions: **Add Record
 |---|---|---|
 | R.1 Inventory Change Report (ICR) | FORM R.01.1/c (QCVS) | The ICD lines of the MBA dated in the period: date (YYMMDD), from/to MBA or State, type of change, KMP, batch, items, material description, element, weight and unit, fissile weight (uranium only), isotope code and measurement basis |
 | R.2 Physical Inventory Report (PIR) | FORM R.02/c (QCVS) — Physical Inventory Listing | The PIL items of the MBA: KMP, batch, items, material description, element, weight and unit, fissile weight and isotope code |
-| R.3 Material Balance Report (MBR) | FORM R.03 (QCVS) | The facility's MBR when it is for the same MBA and period; otherwise PB, the changes per code, BA, PE and MF worked out from the ICD and the PIL |
+| R.3 Material Balance Report (MBR) | FORM R.03 (QCVS) | For each element: PB, PE and any other line the operator entered in the MBR for the same MBA and period; what was not entered is worked out — PB from the ICD before the period, the changes per code from the ICD, BA as the book balance, PE from the PIL and MF = PE − BA |
 
-Each form is drawn in the printed layout: header block (country, facility, MBA, period or date, report number, page, signature), card-column numbers, report-type row, column headings and the line-type digit on every line (2 for the ICR, 5 for the PIR, 7 for the MBR). Weights follow Code 10 units: grams for enriched uranium and plutonium, kilograms for natural and depleted uranium and thorium. Nothing is typed into the forms. Choose the MBA, the period (or the inventory date) and the report number; the lines follow the operator's records. **Sign Report** (password required) puts the inspector's name in the signature box. The signature is held against the report's content: if the operator changes a line afterwards, the signature is shown as void until the report is signed again. **Export PDF** writes every page on A4 landscape.
+Each form is drawn in the printed layout: header block (country, facility, MBA, period or date, report number, page, signature), card-column numbers, report-type row, column headings and the line-type digit on every line (2 for the ICR, 5 for the PIR, 7 for the MBR). Weights follow Code 10 units: grams for enriched uranium and plutonium, kilograms for natural and depleted uranium and thorium. Choose the MBA, the period (or the inventory date) and the report number; the lines follow the operator's records and are updated as soon as the operator adds, changes or deletes a line in the ICD, PIL or MBR. **Sign Report** (password required) puts the inspector's name in the signature box. The signature is held against the report's content: if the operator changes a line afterwards, the signature is shown as void until the report is signed again. **Export PDF** writes every page on A4 landscape.
+
+**Correcting a report (State Safeguards Inspector).** Below each form is the list of its lines, with where each one comes from (ICD line, PIL item, MBR entry or worked out), and a form for one line with **Add Record**, **Save Changes**, **Clear Form**, **Restore Operator Line** and **Delete Selected**:
+
+- Select a line to load it into the form. **Save Changes** (password required) keeps the corrected values on the report; the operator's record is not changed.
+- **Add Record** adds a line the operator did not record; it is placed in reporting order and numbered.
+- **Delete Selected** leaves an operator's line out of the report (it stays in the list, struck through) or removes a line the inspector added. **Restore Operator Line** undoes a correction or a deletion.
+- The form helps: the element sets the unit (g or kg) and isotope code G; a receipt sets measurement basis N; dates must be YYMMDD and weights numbers.
+- Corrected and added lines are shaded green. If the operator changes a line after it was corrected, the line is marked in orange, with the operator's new values, so the inspector can keep the correction or restore the line. Every correction is signed, logged in the audit trail and voids the report's signature until it is signed again.
 
 ### 3. Additional Protocol (AP)
 | Page | Article |
@@ -99,7 +107,7 @@ Each form is drawn in the printed layout: header block (country, facility, MBA, 
 | **CSA Operator** | The facility operator: read-write on the CSA pages (2.1–2.10) and CSA deadlines only |
 | **AP Operator** | Read-write on the AP pages (3.1–3.12) and AP deadlines only |
 | **Inspector** | Read-only on all agreements; exports reports. No Audit Trail. |
-| **State Safeguards Inspector (SSI)** | The regulatory body: the State's ICR, PIR and MBR (R.1–R.3), built from the facilities' records; signs and exports them. Cannot change operator data. If MBAs are assigned to the account, only those MBAs are offered. No SQP, AP, Audit Trail or Administration. |
+| **State Safeguards Inspector (SSI)** | The regulatory body: the State's ICR, PIR and MBR (R.1–R.3), built from the facilities' records; corrects, adds or leaves out report lines, signs and exports them. Cannot change operator data. If MBAs are assigned to the account, only those MBAs are offered. No SQP, AP, Audit Trail or Administration. |
 
 An operator does not see the menus, deadlines or Home information of the other agreements. Changes and deletions need the user's password again. Permissions are enforced in the user interface and again in the database layer. A refused write is recorded in the audit trail. Accounts created by earlier versions with the role Operator become CSA Operators.
 

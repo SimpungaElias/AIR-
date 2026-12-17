@@ -34,6 +34,20 @@ namespace Code10 {
 
 enum class Form { ICR, PIR, MBR };
 
+// Where a line of a report comes from, and what the inspector did with it.
+struct LineInfo {
+    enum Origin { Operator, Edited, Added, Removed };
+    Origin origin = Operator;
+    QString source;          // "ICD:12", "PIL:4", "MBR:7", "CALC:BA:E"; empty for added lines
+    QString sourceLabel;     // shown to the user
+    QStringList operatorCells;  // the line as the operator's records give it
+    int editId = 0;          // the inspector's correction, if any
+    QString editedBy;
+    bool conflict = false;   // the operator changed the line after it was corrected
+    bool sourceGone = false; // the operator's line was deleted after it was corrected
+    bool intact = true;      // the correction's signature is valid
+};
+
 struct Report {
     Form form = Form::ICR;
     QString country;        // State code
@@ -46,6 +60,10 @@ struct Report {
     QString signedAt;       // yyyy-MM-dd of the signature
     bool signatureStale = false;  // signed, but the lines changed afterwards
     QList<QStringList> lines;   // one entry per report line, cells in column order
+    QList<LineInfo> info;       // parallel to lines
+    QList<QStringList> removed; // operator lines left out by the inspector (not printed)
+    QList<LineInfo> removedInfo;
+    QString editKey;            // the report the inspector's corrections belong to
     QString note;           // where the lines came from (shown on screen, not on the form)
 };
 
@@ -65,6 +83,9 @@ Report buildMbr(const QString &mba, const QDate &from, const QDate &to, const QS
 QString digest(const Report &r);
 // The key a signature is stored under: form, MBA, period or date, report no.
 QString signatureKey(const Report &r);
+// The key the inspector's corrections are stored under: form, MBA and period
+// (or date). The report number is not part of it.
+QString editKey(Form f, const QString &mba, const QDate &from, const QDate &to);
 
 // Code 10 conventions shared with the screens.
 QString yymmdd(const QDate &d);

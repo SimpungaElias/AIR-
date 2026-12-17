@@ -20,6 +20,13 @@
 #include <QSpinBox>
 #include <QSqlQuery>
 #include <QVBoxLayout>
+#include <QGridLayout>
+#include <QGroupBox>
+#include <QHeaderView>
+#include <QLineEdit>
+#include <QSplitter>
+#include <QTableWidget>
+#include <QDoubleValidator>
 
 using Code10::Form;
 
@@ -107,9 +114,11 @@ RegulatorFormWidget::RegulatorFormWidget(Form form, bool compact, QWidget *paren
             what = "The State's Physical Inventory Report to the IAEA (Code 10 form R.02/c, Physical Inventory "
                    "Listing). Its lines are the facility's Physical Inventory Listing (PIL, CSA 2.4) for the MBA.";
         else
-            what = "The State's Material Balance Report to the IAEA (Code 10 form R.03). It is the facility's MBR "
-                   "(CSA 2.5) for the same MBA and period, or else the balance worked out from the facility's ICD.";
-        QLabel *info = new QLabel(what + " Nothing is typed in here: the form follows the operator's records.");
+            what = "The State's Material Balance Report to the IAEA (Code 10 form R.03). PB, PE, BA, MF and other lines "
+                   "entered in the facility's MBR (CSA 2.5) for the MBA and period are used; the rest is worked out from "
+                   "the facility's ICD and PIL.";
+        QLabel *info = new QLabel(what + " The lines follow the operator's records; the State Safeguards Inspector "
+                                  "can correct a line, leave it out or add one below, and restore the operator's line at any time.");
         info->setWordWrap(true);
         info->setStyleSheet("color: #555;");
         layout->addWidget(info);
@@ -203,7 +212,14 @@ RegulatorFormWidget::RegulatorFormWidget(Form form, bool compact, QWidget *paren
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidget(canvas);
-    layout->addWidget(scroll, 1);
+    // The form above; the inspector's line editor and the lines below.
+    QSplitter *split = new QSplitter(Qt::Vertical);
+    split->setChildrenCollapsible(false);
+    split->addWidget(scroll);
+    split->addWidget(buildEditor());
+    split->setStretchFactor(0, 3);
+    split->setStretchFactor(1, 2);
+    layout->addWidget(split, 1);
 
     connect(comboMBA, &QComboBox::currentTextChanged, this, [this]() { rebuild(); });
     for (QDateEdit *d : {dateFrom, dateTo, dateInventory})
@@ -266,8 +282,20 @@ void RegulatorFormWidget::rebuild() {
     else if (current.signatureStale)
         note += " <span style='color:#c0392b; font-weight:bold;'>&#10008; The operator's records changed after "
                 "this report was signed: check it and sign it again.</span>";
+    int edits = 0, conflicts = 0;
+    for (const Code10::LineInfo &i : current.info) {
+        if (i.origin != Code10::LineInfo::Operator) ++edits;
+        if (i.conflict) ++conflicts;
+    }
+    for (const Code10::LineInfo &i : current.removedInfo) { ++edits; if (i.conflict || i.sourceGone) ++conflicts; }
+    if (edits)
+        note += QString(" %1 line(s) corrected, added or left out by the inspector.").arg(edits);
+    if (conflicts)
+        note += QString(" <span style='color:#e67e22; font-weight:bold;'>%1 corrected line(s) changed in the operator's "
+                        "records since: check them in the list below.</span>").arg(conflicts);
     lblNote->setText(note);
     showPage(qMin(page, Code10::pageCount(current) - 1));
+    fillLinesTable();
 }
 
 void RegulatorFormWidget::showPage(int p) {
@@ -313,4 +341,378 @@ void RegulatorFormWidget::exportPdf() {
         QString("%1 %2 (%3 line(s))").arg(Code10::shortName(kind), Code10::signatureKey(current))
                                       .arg(current.lines.size()));
     QMessageBox::information(this, "Export PDF", QString("%1 saved.").arg(Code10::longName(kind)));
+}
+
+// ── Inspector's line editor ──────────────────────────────────────────────────
+
+namespace {
+
+QString shortHead(const QString &head) {
+    static const QMap<QString, QString> names = {
+        {"CONTINUATION", "Cont."}, {"DATE OF INVENTORY CHANGE", "Date (YYMMDD)"}, {"FROM", "From"}, {"TO", "To"},
+        {"TYPE OF INVENTORY CHANGE", "Type"}, {"KMP CODE", "KMP"}, {"NAME OR NUMBER OF BATCH", "Batch"},
+        {"NUMBER OF ITEMS IN BATCH", "Items"}, {"MATERIAL DESCRIPTION", "Material"}, {"ELEMENT", "Element"},
+        {"WEIGHT OF ELEMENT", "Weight"}, {"UNIT kg/g", "Unit"}, {"ISOTOPE CODE", "Isotope"},
+        {"MEASUR. BASIS", "Basis"}, {"CONCISE NOTE", "Note"}, {"REPORT NO.", "Corr. report"},
+        {"ENTRY NO.", "Corr. entry"}, {"ENTRY NAME", "Entry"}};
+    if (head.startsWith("WEIGHT OF FISSILE")) return "Fissile (g)";
+    return names.value(head, head);
+}
+
+QStringList changeCodes() {
+    return {"RD", "RF", "RS", "RN", "NP", "GA", "DU", "DQ", "SD", "SF", "SN", "LN", "LD", "LA", "LE", "EU", "EQ", "TU", "TW"};
+}
+
+} // namespace
+
+QWidget *RegulatorFormWidget::buildEditor() {
+    canEdit = Session::instance().canViewRegulatorReports();
+    columns = Code10::columnNames(kind);
+
+    QWidget *box = new QWidget;
+    QVBoxLayout *v = new QVBoxLayout(box);
+    v->setContentsMargins(0, 4, 0, 0);
+
+    QGroupBox *grp = new QGroupBox("Line of the report — State Safeguards Inspector");
+    grp->setStyleSheet("QGroupBox { font-weight: bold; color: #003366; }");
+    QGridLayout *grid = new QGridLayout(grp);
+    grid->setHorizontalSpacing(8);
+    grid->setVerticalSpacing(4);
+    QDoubleValidator *number = new QDoubleValidator(this);
+    number->setNotation(QDoubleValidator::StandardNotation);
+    int slot = 0;
+    for (int c = 0; c < columns.size(); ++c) {
+        const QString head = columns[c];
+        // The entry number is given by the line's place; the MBR's shaded field holds nothing.
+        if (c == 0 || head.isEmpty()) { fields << nullptr; continue; }
+        // The correction columns share their headings with the entry no.: name them.
+        QString label = shortHead(head);
+        QStringList choices;
+        if (head == "ELEMENT") choices = QStringList{"E", "N", "D", "P", "T"};
+        else if (head == "UNIT kg/g") choices = QStringList{"g", "kg"};
+        else if (head == "ISOTOPE CODE") choices = QStringList{"", "G"};
+        else if (head == "MEASUR. BASIS") choices = QStringList{"M", "N", "T", "L"};
+        else if (head == "TYPE OF INVENTORY CHANGE") choices = changeCodes();
+        else if (head == "ENTRY NAME") choices = QStringList{"PB"} + changeCodes() + QStringList{"BA", "PE", "MF"};
+        QWidget *w;
+        if (!choices.isEmpty()) {
+            QComboBox *cb = new QComboBox;
+            cb->setEditable(true);
+            cb->addItems(choices);
+            cb->setCurrentIndex(-1);
+            cb->setEditText(QString());
+            w = cb;
+            if (head == "ELEMENT") connect(cb, &QComboBox::currentTextChanged, this, [this]() { elementChanged(); });
+            if (head == "TYPE OF INVENTORY CHANGE")
+                connect(cb, &QComboBox::currentTextChanged, this, [this, c](const QString &code) {
+                    // Receipts are booked on the shipper's data until measured.
+                    const int basis = columns.indexOf("MEASUR. BASIS");
+                    if (basis < 0 || !fields[basis]) return;
+                    auto *b = static_cast<QComboBox*>(fields[basis]);
+                    b->setEditText(QStringList{"RD", "RF", "RN", "RS"}.contains(code.trimmed().toUpper()) ? "N" : "M");
+                    Q_UNUSED(c);
+                });
+        } else {
+            QLineEdit *le = new QLineEdit;
+            if (head.startsWith("WEIGHT")) le->setValidator(number);
+            if (head == "DATE OF INVENTORY CHANGE") { le->setInputMask("999999;_"); le->setPlaceholderText("YYMMDD"); }
+            w = le;
+        }
+        w->setToolTip(head);
+        w->setMinimumWidth(70);
+        fields << w;
+        const int row = slot / 6, col = (slot % 6) * 2;
+        QLabel *l = new QLabel(label + ":");
+        l->setStyleSheet("font-weight: normal; color: #333;");
+        grid->addWidget(l, row, col);
+        grid->addWidget(w, row, col + 1);
+        ++slot;
+    }
+    v->addWidget(grp);
+
+    QHBoxLayout *buttons = new QHBoxLayout;
+    lblEditing = new QLabel;
+    lblEditing->setStyleSheet("color: #e67e22; font-weight: bold;");
+    lblEditing->setWordWrap(true);
+    buttons->addWidget(lblEditing, 1);
+    btnAdd = UiHelpers::styledButton("Add Record", "#0056b3", "white", "#003366");
+    btnAdd->setToolTip("Add the line in the form to the report");
+    btnSave = UiHelpers::styledButton("Save Changes", "#27ae60", "white", "#003366");
+    btnSave->setToolTip("Save the form over the line selected in the list. The operator's records are not changed.");
+    QPushButton *btnClear = UiHelpers::styledButton("Clear Form", "#ecf0f1", "#003366", "#003366", "1px solid #003366");
+    btnClear->setToolTip("Empty the form and stop editing the selected line");
+    btnRestore = UiHelpers::styledButton("Restore Operator Line", "#074282", "white", "#003366");
+    btnRestore->setToolTip("Undo the inspector's correction: the line follows the operator's records again");
+    btnDelete = UiHelpers::styledButton("Delete Selected", "#c0392b", "white", "#003366");
+    btnDelete->setToolTip("Leave the selected line out of the report (an added line is deleted)");
+    for (QPushButton *b : {btnAdd, btnSave, btnClear, btnRestore, btnDelete}) buttons->addWidget(b);
+    v->addLayout(buttons);
+
+    linesTable = new QTableWidget;
+    QStringList heads = {"No.", "Source / status"};
+    for (int c = 0; c < columns.size(); ++c) if (fields[c]) heads << shortHead(columns[c]);
+    linesTable->setColumnCount(heads.size());
+    linesTable->setHorizontalHeaderLabels(heads);
+    linesTable->verticalHeader()->setVisible(false);
+    linesTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    linesTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    linesTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    linesTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    linesTable->horizontalHeader()->setStretchLastSection(true);
+    linesTable->setStyleSheet("QHeaderView::section { background-color: #f0f0f0; font-weight: bold; border: 1px solid #ccc; }"
+                              "QTableWidget { border: 1px solid #ccc; }");
+    linesTable->setMinimumHeight(120);
+    v->addWidget(linesTable, 1);
+
+    connect(linesTable, &QTableWidget::itemSelectionChanged, this, [this]() {
+        const int row = selectedRow();
+        const Code10::LineInfo *info = infoOf(row);
+        if (!info) { updateButtons(); return; }
+        int idx = -1;
+        infoOf(row, &idx);
+        setFieldValues(info->origin == Code10::LineInfo::Removed ? current.removed.value(idx) : current.lines.value(idx));
+        QString what = QString("Line %1 — %2").arg(row + 1).arg(info->sourceLabel);
+        if (info->origin == Code10::LineInfo::Removed) what = "Left out of the report — " + info->sourceLabel;
+        lblEditing->setText(what);
+        updateButtons();
+    });
+    connect(btnAdd, &QPushButton::clicked, this, [this]() {
+        const QString problem = validate(fieldValues());
+        if (!problem.isEmpty()) { QMessageBox::warning(this, "Add Record", problem); return; }
+        addLine();
+    });
+    connect(btnSave, &QPushButton::clicked, this, [this]() {
+        const QString problem = validate(fieldValues());
+        if (!problem.isEmpty()) { QMessageBox::warning(this, "Save Changes", problem); return; }
+        if (!ReauthDialog::confirm(this, QString("Correct line %1 of the %2").arg(selectedRow() + 1).arg(Code10::shortName(kind))))
+            return;
+        saveLine();
+    });
+    connect(btnClear, &QPushButton::clicked, this, &RegulatorFormWidget::clearLine);
+    connect(btnDelete, &QPushButton::clicked, this, [this]() {
+        const Code10::LineInfo *info = infoOf(selectedRow());
+        if (!info) return;
+        const QString q = info->origin == Code10::LineInfo::Added
+            ? QString("Delete line %1, added by the inspector?").arg(selectedRow() + 1)
+            : QString("Leave line %1 out of the report? The operator's record (%2) is not changed, and the line can be "
+                      "restored later.").arg(selectedRow() + 1).arg(info->sourceLabel);
+        if (QMessageBox::question(this, "Delete Selected", q, QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) return;
+        if (!ReauthDialog::confirm(this, QString("Delete line %1 of the %2").arg(selectedRow() + 1).arg(Code10::shortName(kind))))
+            return;
+        deleteLine();
+    });
+    connect(btnRestore, &QPushButton::clicked, this, [this]() {
+        if (QMessageBox::question(this, "Restore Operator Line",
+                "Undo the inspector's correction so the line follows the operator's records again?",
+                QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) return;
+        restoreLine();
+    });
+
+    // Only the State Safeguards Inspector and the Admin correct the reports.
+    if (!canEdit) grp->setEnabled(false);
+    for (QPushButton *b : {btnAdd, btnSave, btnClear, btnRestore, btnDelete}) b->setVisible(canEdit);
+    updateButtons();
+    return box;
+}
+
+void RegulatorFormWidget::elementChanged() {
+    const int e = columns.indexOf("ELEMENT"), u = columns.indexOf("UNIT kg/g"), i = columns.indexOf("ISOTOPE CODE");
+    if (e < 0 || !fields[e]) return;
+    const QString element = static_cast<QComboBox*>(fields[e])->currentText().trimmed().toUpper();
+    if (element.isEmpty()) return;
+    // Code 10 units: grams for enriched uranium and plutonium, kilograms otherwise;
+    // the isotope code G for enriched uranium only.
+    if (u >= 0 && fields[u]) static_cast<QComboBox*>(fields[u])->setEditText(Code10::unitFor(element));
+    if (i >= 0 && fields[i]) static_cast<QComboBox*>(fields[i])->setEditText(element == "E" ? "G" : "");
+}
+
+QStringList RegulatorFormWidget::fieldValues() const {
+    QStringList out;
+    for (QWidget *w : fields) {
+        QString v;
+        if (auto *le = qobject_cast<QLineEdit*>(w)) v = le->text();
+        else if (auto *cb = qobject_cast<QComboBox*>(w)) v = cb->currentText();
+        v = v.trimmed();
+        if (auto *le = qobject_cast<QLineEdit*>(w); le && le->inputMask().startsWith("999999")) v.remove('_');
+        out << v;
+    }
+    return out;
+}
+
+void RegulatorFormWidget::setFieldValues(const QStringList &cells) {
+    for (int c = 0; c < fields.size(); ++c) {
+        QWidget *w = fields[c];
+        const QString v = cells.value(c);
+        if (auto *le = qobject_cast<QLineEdit*>(w)) le->setText(v);
+        else if (auto *cb = qobject_cast<QComboBox*>(w)) { cb->blockSignals(true); cb->setEditText(v); cb->blockSignals(false); }
+    }
+}
+
+QString RegulatorFormWidget::validate(const QStringList &cells) const {
+    auto value = [&](const QString &head) { const int i = columns.indexOf(head); return i < 0 ? QString() : cells.value(i); };
+    auto isNumber = [](const QString &v) { bool ok = false; v.toDouble(&ok); return v.isEmpty() || ok; };
+    const QString element = value("ELEMENT").toUpper();
+    if (!QStringList{"E", "N", "D", "P", "T"}.contains(element)) return "Choose the element code: E, N, D, P or T.";
+    if (value("WEIGHT OF ELEMENT").isEmpty()) return "Enter the weight of the element.";
+    for (int c = 0; c < columns.size(); ++c)
+        if (columns[c].startsWith("WEIGHT") && !isNumber(cells.value(c)))
+            return QString("%1 must be a number.").arg(shortHead(columns[c]));
+    const QString unit = value("UNIT kg/g");
+    if (!unit.isEmpty() && unit != "g" && unit != "kg") return "The unit is g or kg.";
+    if (kind == Form::ICR) {
+        const QString d = value("DATE OF INVENTORY CHANGE");
+        if (!QDate::fromString("20" + d, "yyyyMMdd").isValid()) return "Enter the date of the inventory change as YYMMDD.";
+        if (value("TYPE OF INVENTORY CHANGE").size() != 2) return "Enter the two-letter type of inventory change (e.g. RF, SD).";
+    }
+    if (kind == Form::PIR && value("NAME OR NUMBER OF BATCH").isEmpty()) return "Enter the name or number of the batch.";
+    if (kind == Form::MBR && value("ENTRY NAME").isEmpty()) return "Enter the entry name (PB, a change code, BA, PE or MF).";
+    const QString items = value("NUMBER OF ITEMS IN BATCH");
+    if (!items.isEmpty()) { bool ok = false; items.toInt(&ok); if (!ok) return "The number of items must be a whole number."; }
+    return QString();
+}
+
+const Code10::LineInfo *RegulatorFormWidget::infoOf(int row, int *lineIndex) const {
+    if (row < 0) return nullptr;
+    if (row < current.info.size()) { if (lineIndex) *lineIndex = row; return &current.info[row]; }
+    row -= current.info.size();
+    if (row < current.removedInfo.size()) { if (lineIndex) *lineIndex = row; return &current.removedInfo[row]; }
+    return nullptr;
+}
+
+int RegulatorFormWidget::selectedRow() const {
+    const QList<QTableWidgetItem*> sel = linesTable->selectedItems();
+    return sel.isEmpty() ? -1 : sel.first()->row();
+}
+
+void RegulatorFormWidget::selectRow(int row) {
+    linesTable->clearSelection();
+    if (row >= 0 && row < linesTable->rowCount()) linesTable->selectRow(row);
+}
+
+void RegulatorFormWidget::updateButtons() {
+    const Code10::LineInfo *info = infoOf(selectedRow());
+    const bool line = info && info->origin != Code10::LineInfo::Removed;
+    btnSave->setEnabled(canEdit && line);
+    btnDelete->setEnabled(canEdit && line);
+    btnRestore->setEnabled(canEdit && info && info->editId > 0 && info->origin != Code10::LineInfo::Added);
+    if (!info) lblEditing->clear();
+}
+
+void RegulatorFormWidget::clearLine() {
+    linesTable->clearSelection();
+    setFieldValues(QStringList());
+    lblEditing->clear();
+    updateButtons();
+}
+
+void RegulatorFormWidget::fillLinesTable() {
+    if (!linesTable) return;
+    linesTable->blockSignals(true);
+    linesTable->clearContents();
+    const int rows = current.lines.size() + current.removed.size();
+    linesTable->setRowCount(rows);
+    for (int row = 0; row < rows; ++row) {
+        int idx = -1;
+        const Code10::LineInfo *info = infoOf(row, &idx);
+        const bool removed = info->origin == Code10::LineInfo::Removed;
+        const QStringList cells = removed ? current.removed.value(idx) : current.lines.value(idx);
+        QString status = info->sourceLabel;
+        QColor bg, fg("#333333");
+        switch (info->origin) {
+        case Code10::LineInfo::Operator: break;
+        case Code10::LineInfo::Edited:
+            status = "Corrected by the inspector — " + info->sourceLabel;
+            bg = QColor("#e8f5e9");
+            break;
+        case Code10::LineInfo::Added:
+            bg = QColor("#e8f5e9");
+            break;
+        case Code10::LineInfo::Removed:
+            status = (info->sourceGone ? "Correction of a deleted operator line — " : "Left out by the inspector — ")
+                     + info->sourceLabel;
+            fg = QColor("#999999");
+            break;
+        }
+        if (info->conflict) {
+            status += " — the operator changed this line since";
+            fg = QColor("#e67e22");
+        }
+        if (!info->intact) {
+            status += " — correction altered outside AIR";
+            bg = QColor("#ffcdd2");
+        }
+        auto put = [&](int col, const QString &text) {
+            QTableWidgetItem *it = new QTableWidgetItem(text);
+            if (bg.isValid()) it->setBackground(bg);
+            it->setForeground(fg);
+            if (removed) { QFont f = it->font(); f.setStrikeOut(true); it->setFont(f); }
+            if (info->conflict) it->setToolTip("Operator's line now: " + info->operatorCells.mid(1).join(" | "));
+            linesTable->setItem(row, col, it);
+        };
+        put(0, removed ? QString("—") : cells.value(0));
+        put(1, status);
+        int col = 2;
+        for (int c = 0; c < columns.size(); ++c) if (fields[c]) put(col++, cells.value(c));
+    }
+    linesTable->blockSignals(false);
+    clearLine();
+}
+
+bool RegulatorFormWidget::addLine() {
+    QStringList cells = fieldValues();
+    if (!canEdit || !validate(cells).isEmpty()) return false;
+    cells[0].clear();
+    if (DatabaseManager::instance().saveRegulatorEdit(current.editKey, Code10::shortName(kind), QString(), "ADD",
+                                                      cells, QStringList()) < 0)
+        return false;
+    rebuild();
+    emit reportChanged();
+    return true;
+}
+
+bool RegulatorFormWidget::saveLine() {
+    int idx = -1;
+    const Code10::LineInfo *info = infoOf(selectedRow(), &idx);
+    QStringList cells = fieldValues();
+    if (!canEdit || !info || info->origin == Code10::LineInfo::Removed || !validate(cells).isEmpty()) return false;
+    cells[0].clear();
+    DatabaseManager &db = DatabaseManager::instance();
+    bool ok;
+    if (info->origin == Code10::LineInfo::Added) {
+        ok = db.saveRegulatorEdit(current.editKey, Code10::shortName(kind), QString(), "ADD", cells, QStringList(),
+                                  info->editId) > 0;
+    } else if (cells.mid(1) == info->operatorCells.mid(1)) {
+        // Saved back to what the operator's records say: no correction needed.
+        ok = info->editId <= 0 || db.removeRegulatorEdit(current.editKey, info->editId);
+    } else {
+        ok = db.saveRegulatorEdit(current.editKey, Code10::shortName(kind), info->source, "EDIT", cells,
+                                  info->operatorCells) > 0;
+    }
+    if (!ok) return false;
+    rebuild();
+    emit reportChanged();
+    return true;
+}
+
+bool RegulatorFormWidget::deleteLine() {
+    const Code10::LineInfo *info = infoOf(selectedRow());
+    if (!canEdit || !info || info->origin == Code10::LineInfo::Removed) return false;
+    DatabaseManager &db = DatabaseManager::instance();
+    const bool ok = info->origin == Code10::LineInfo::Added
+        ? db.removeRegulatorEdit(current.editKey, info->editId)
+        : db.saveRegulatorEdit(current.editKey, Code10::shortName(kind), info->source, "DELETE", QStringList(),
+                               info->operatorCells) > 0;
+    if (!ok) return false;
+    rebuild();
+    emit reportChanged();
+    return true;
+}
+
+bool RegulatorFormWidget::restoreLine() {
+    const Code10::LineInfo *info = infoOf(selectedRow());
+    if (!canEdit || !info || info->editId <= 0 || info->origin == Code10::LineInfo::Added) return false;
+    if (!DatabaseManager::instance().removeRegulatorEdit(current.editKey, info->editId)) return false;
+    rebuild();
+    emit reportChanged();
+    return true;
 }

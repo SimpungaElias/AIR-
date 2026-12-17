@@ -9,6 +9,8 @@ class QDateEdit;
 class QLabel;
 class QPushButton;
 class QSpinBox;
+class QTableWidget;
+class QGroupBox;
 
 // Draws one page of a Code 10 report form at the width of the widget.
 class Code10Canvas : public QWidget {
@@ -40,15 +42,47 @@ public:
     Code10::Form form() const { return kind; }
     const Code10::Report &report() const { return current; }
 
+    // The inspector's line editor. Rows of the lines table: the report's
+    // lines, then the operator lines left out. These do the work of the
+    // buttons, without the confirmations.
+    QStringList fieldValues() const;               // the line in the editor, in column order
+    void setFieldValues(const QStringList &cells);
+    void selectRow(int row);
+    int selectedRow() const;
+    QString validate(const QStringList &cells) const;   // empty when the line can be saved
+    bool addLine();                // Add Record
+    bool saveLine();               // Save Changes (the selected line)
+    bool deleteLine();             // Delete Selected
+    bool restoreLine();            // Restore the operator's line
+    void clearLine();              // Clear Form
+
 public slots:
     void refresh();            // reloads MBAs and rebuilds the report
     void exportPdf();
     void signReport();
 
+signals:
+    void reportChanged();      // the inspector changed a line
+
 private:
     void rebuild();
     void showPage(int page);
     void saveChoices();
+    QWidget *buildEditor();
+    void fillLinesTable();
+    void updateButtons();
+    void elementChanged();
+    const Code10::LineInfo *infoOf(int row, int *lineIndex = nullptr) const;
+
+    QList<QWidget*> fields;          // per column; nullptr for the entry no. and unused columns
+    QStringList columns;
+    QTableWidget *linesTable = nullptr;
+    QLabel *lblEditing = nullptr;
+    QPushButton *btnAdd = nullptr;
+    QPushButton *btnSave = nullptr;
+    QPushButton *btnDelete = nullptr;
+    QPushButton *btnRestore = nullptr;
+    bool canEdit = false;
 
     Code10::Form kind;
     Code10::Report current;
