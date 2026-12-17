@@ -1,5 +1,6 @@
 #include "AdminWidget.h"
 #include "../Theme.h"
+#include "../UiHelpers.h"
 #include "../dialogs/ReauthDialog.h"
 #include "../../core/Session.h"
 #include "../../db/UserDatabaseManager.h"
@@ -56,7 +57,7 @@ void AdminWidget::setupListSection(QVBoxLayout *layout) {
     userTable = new QTableWidget();
     userTable->setColumnCount(7);
     userTable->setHorizontalHeaderLabels({"ID", "Username", "Firstname", "Lastname", "Email", "Role", "Assigned MBAs"});
-    userTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    UiHelpers::fitColumns(userTable);
     userTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     userTable->setSelectionMode(QAbstractItemView::SingleSelection);
     userTable->setEditTriggers(QAbstractItemView::NoEditTriggers);

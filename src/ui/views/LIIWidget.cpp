@@ -184,7 +184,7 @@ void LIIWidget::setupTable(QVBoxLayout *layout) {
     table->setColumnCount(11);
     table->setHorizontalHeaderLabels({"KMP","Position","Item","Batch","Code (430)",
         "Elem (g)","Fissile (g)","Pu (g)","Th (g)","Burnup","Cooling"});
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    UiHelpers::fitColumns(table);
     table->verticalHeader()->setVisible(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICD

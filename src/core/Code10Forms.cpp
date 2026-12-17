@@ -14,13 +14,19 @@
 #include <QSqlQuery>
 #include <QtMath>
 #include <algorithm>
+#include <tuple>
 
 namespace Code10 {
 namespace {
 
 // ── Layout of the three forms ────────────────────────────────────────────────
-// Coordinates are in form units, measured on the printed forms; a page is
-// scaled as a whole to the paper or the screen.
+// Each form keeps the format of the IAEA Code 10 form: the same header fields,
+// the report-type row, the column headings in the same order (vertical for the
+// one-character fields), the card-column numbers and the line-type digit on
+// every line. Widths, heights and type sizes are set for a clean, readable
+// page: one type size for all headings, one for all entries, and every column
+// wide enough for its entries. Coordinates are in form units (1 unit = 1 pixel
+// at 100 %); a page is scaled as a whole to the paper or the screen.
 
 enum Field { Static, Country, Facility, Mba, From, To, Date, ReportNo, PageText, Signature };
 
@@ -34,163 +40,137 @@ struct Box {
 };
 
 struct Col {
-    double x0, x1;
+    double x0 = 0, x1 = 0;
     QString head;
     bool vertical = false;
     QString pos;                       // card column printed under the heading
     Qt::Alignment align = Qt::AlignLeft;
     bool shaded = false;               // no entries (MBR: rest of the entry-name field)
-    bool joinNext = false;             // heading spans this and the next column
 };
 
-struct Group { double x0, x1; QString text; double px; };
+struct Group { double x0, x1; QString text; };
 
 struct Layout {
     QSizeF size;
-    double titleH = 28, titlePx = 20;
-    double labelPx = 13, headPx = 13, dataPx = 13;
+    double titleH = 36;
+    double headerY1 = 114;             // end of the header block
+    double codeY0 = 114, codeY1 = 134; // report-type row
+    double groupY0 = 134, groupY1 = 154, headY1 = 254;
+    double stripH = 12, rowH = 24;
+    int lines = 20;
+    int codeCol = 0;                   // column of the report-type code
+    QString codeLeft, codeRight, lineDigit;
     QList<Box> boxes;
-    double posY = 0;                   // header row of card columns
-    QList<QPair<double, QString>> marks;
-    double codeY0 = 0, codeY1 = 0;     // report-type row ("3" ... "1")
-    QList<double> codeEdges;
-    int codeCell = 0;
-    QString codeLeft, codeRight;
-    double groupY0 = 0, groupY1 = 0, headY1 = 0;
     QList<Group> groups;
     QList<Col> cols;                   // data columns; the line-type column is last
-    double stripH = 14, rowH = 21;
-    int lines = 20;
-    QString lineDigit;
 };
+
+// Type sizes (form units).
+const double kTitlePx = 15, kLabelPx = 10, kValuePx = 12, kHeadPx = 9.5, kGroupPx = 10, kDataPx = 11.5, kCardPx = 7.5;
 
 const Qt::Alignment kLeft = Qt::AlignLeft, kRight = Qt::AlignRight, kCenter = Qt::AlignHCenter;
 
-Col col(double x0, double x1, const QString &head, const QString &pos, Qt::Alignment a = kLeft, bool vertical = false) {
-    Col c; c.x0 = x0; c.x1 = x1; c.head = head; c.pos = pos; c.align = a; c.vertical = vertical;
-    return c;
+struct Spec { double w; const char *head; const char *pos; Qt::Alignment a; bool vertical; bool shaded; };
+Spec H(double w, const char *head, const char *pos, Qt::Alignment a = kLeft) { return {w, head, pos, a, false, false}; }
+Spec V(double w, const char *head, const char *pos) { return {w, head, pos, kCenter, true, false}; }
+
+void place(Layout &l, const QList<Spec> &specs, const QList<std::tuple<int, int, const char *>> &groups) {
+    double x = 0;
+    for (const Spec &sp : specs) {
+        Col c;
+        c.x0 = x; c.x1 = x + sp.w; c.head = QString::fromUtf8(sp.head); c.pos = sp.pos;
+        c.align = sp.a; c.vertical = sp.vertical; c.shaded = sp.shaded;
+        l.cols << c;
+        x += sp.w;
+    }
+    for (const auto &g : groups)
+        l.groups << Group{l.cols[std::get<0>(g)].x0, l.cols[std::get<1>(g)].x1, QString::fromUtf8(std::get<2>(g))};
+    const double W = x;
+    const double H = qRound(W / 1.4142);      // A4 landscape
+    l.size = QSizeF(W, H);
+    l.lines = int((H - l.headY1 - l.stripH - 18) / l.rowH);
 }
 
-Box label(double x, double y, double w, double h, const QString &t, Qt::Alignment a = Qt::AlignLeft | Qt::AlignVCenter) {
-    Box b; b.r = QRectF(x, y, w, h); b.text = t; b.align = a; return b;
-}
-Box entry(double x, double y, double w, double h, Field f, Qt::Alignment a = Qt::AlignLeft | Qt::AlignVCenter) {
-    Box b; b.r = QRectF(x, y, w, h); b.field = f; b.white = true; b.align = a; return b;
+// Header block: country, facility and MBA on the left; period or date, report
+// number, page and signature on the right.
+void header(Layout &l, Form f) {
+    const double W = l.size.width(), y0 = l.titleH, rh = 26;
+    const Qt::Alignment lv = Qt::AlignLeft | Qt::AlignVCenter, rv = Qt::AlignRight | Qt::AlignVCenter;
+    auto label = [&](double x, double y, double w, double h, const QString &t) {
+        Box b; b.r = QRectF(x, y, w, h); b.text = t; return b;
+    };
+    auto entry = [&](double x, double y, double w, double h, Field fd, Qt::Alignment a) {
+        Box b; b.r = QRectF(x, y, w, h); b.field = fd; b.white = true; b.align = a; return b;
+    };
+    const char *left[] = {"COUNTRY", "FACILITY", "MATERIAL BALANCE AREA"};
+    const Field lf[] = {Country, Facility, Mba};
+    for (int i = 0; i < 3; ++i)
+        l.boxes << label(0, y0 + rh * i, 200, rh, left[i]) << entry(200, y0 + rh * i, 150, rh, lf[i], lv);
+
+    const double sigW = 210, valW = 130, labW = 220;
+    const double rx = W - (labW + valW + sigW);
+    if (f == Form::PIR) {
+        l.boxes << label(rx, y0, labW, rh, "DATE") << entry(rx + labW, y0, valW, rh, Date, rv);
+    } else {
+        l.boxes << label(rx, y0, labW, rh, f == Form::ICR ? "PERIOD COVERED BY REPORT FROM" : "REPORTING PERIOD: FROM")
+                << entry(rx + labW, y0, valW, rh, From, rv)
+                << label(rx + labW + valW, y0, 44, rh, "TO")
+                << entry(rx + labW + valW + 44, y0, sigW - 44, rh, To, rv);
+    }
+    l.boxes << label(rx, y0 + rh, labW, rh, "REPORT NO.") << entry(rx + labW, y0 + rh, valW, rh, ReportNo, rv);
+    Box page = label(rx, y0 + 2 * rh, labW + valW, rh, QString()); page.field = PageText;
+    l.boxes << page;
+    Box sig = entry(rx + labW + valW, y0 + rh, sigW, 2 * rh, Signature, lv);
+    l.boxes << sig;
+    l.headerY1 = y0 + 3 * rh;
 }
 
 Layout icrLayout() {
     Layout l;
-    l.size = QSizeF(1520, 756);
-    l.titleH = 28; l.titlePx = 20; l.labelPx = 13; l.headPx = 13; l.dataPx = 13;
-    const char *left[] = {"COUNTRY", "FACILITY", "MATERIAL BALANCE AREA"};
-    const Field lf[] = {Country, Facility, Mba};
-    for (int i = 0; i < 3; ++i) {
-        l.boxes << label(0, 28 + 28 * i, 226, 28, left[i]) << entry(226, 28 + 28 * i, 79, 28, lf[i]);
-    }
-    const Qt::Alignment rv = Qt::AlignRight | Qt::AlignVCenter;
-    l.boxes << label(746, 28, 289, 28, "PERIOD COVERED BY REPORT FROM") << entry(1035, 28, 221, 28, From, rv)
-            << label(1256, 28, 35, 28, "TO") << entry(1291, 28, 71, 28, To, rv)
-            << label(746, 56, 115, 28, "REPORT NO") << entry(861, 56, 174, 28, ReportNo, rv);
-    Box page = label(746, 84, 289, 46, QString(), Qt::AlignLeft | Qt::AlignTop); page.field = PageText;
-    l.boxes << page << label(1035, 84, 135, 46, "SIGNATURE", Qt::AlignLeft | Qt::AlignTop)
-            << entry(1170, 84, 350, 46, Signature);
-    l.posY = 112;
-    l.marks = {{0, "1"}, {84, "5"}, {226, "9"}, {305, "13"}, {385, "19"}, {493, "25"}, {667, "28"}, {703, "31"}};
-    l.codeY0 = 130; l.codeY1 = 151;
-    l.codeEdges = {0, 48, 84, 226, 306, 385, 492, 666, 746, 1034, 1256, 1362, 1488, 1520};
-    l.codeCell = 6; l.codeLeft = "3"; l.codeRight = "1";
-    l.groupY0 = 151; l.groupY1 = 170; l.headY1 = 298;
-    l.groups = {{226, 385, "MBA/COUNTRY", 13}, {826, 1291, "ACCOUNTANCY DATA", 13}, {1362, 1488, "CORRECTION TO", 13}};
-    l.cols = {
-        col(0, 49, "ENTRY NO.", "1", kRight), col(49, 84, "CONTINUATION", "3", kLeft, true),
-        col(84, 226, "DATE OF INVENTORY CHANGE", "4", kRight),
-        col(226, 305, "FROM", "10"), col(305, 385, "TO", "14"),
-        col(385, 458, "TYPE OF INVENTORY CHANGE", "18", kLeft, true), col(458, 493, "KMP CODE", "20", kRight, true),
-        col(493, 667, "NAME OR NUMBER OF BATCH", "21"), col(667, 747, "NUMBER OF ITEMS IN BATCH", "29", kRight),
-        col(747, 826, "MATERIAL DESCRIPTION", "33", kLeft, true), col(826, 861, "ELEMENT", "37", kLeft, true),
-        col(861, 1035, "WEIGHT OF ELEMENT", "38", kRight), col(1035, 1083, "UNIT kg/g", "46", kLeft, true),
-        col(1083, 1256, "WEIGHT OF FISSILE ISOTOPES (URANIUM ONLY) (g)", "48", kRight),
-        col(1256, 1291, "ISOTOPE CODE", "56", kLeft, true), col(1291, 1326, "MEASUR. BASIS", "72", kLeft, true),
-        col(1326, 1362, "CONCISE NOTE", "73", kLeft, true),
-        col(1362, 1441, "REPORT NO.", "74", kRight), col(1441, 1488, "ENTRY NO.", "78", kRight),
-        col(1488, 1520, QString(), "80", kRight)};
-    l.stripH = 15; l.rowH = 21; l.lines = 21; l.lineDigit = "2";
+    place(l, {
+        H(44, "ENTRY NO.", "1", kRight), V(28, "CONTINUATION", "3"), H(76, "DATE OF INVENTORY CHANGE", "4", kCenter),
+        H(62, "FROM", "10", kCenter), H(62, "TO", "14", kCenter),
+        V(32, "TYPE OF INVENTORY CHANGE", "18"), V(28, "KMP CODE", "20"),
+        H(132, "NAME OR NUMBER OF BATCH", "21"), H(60, "NUMBER OF ITEMS IN BATCH", "29", kRight),
+        H(118, "MATERIAL DESCRIPTION", "33"), V(28, "ELEMENT", "37"),
+        H(110, "WEIGHT OF ELEMENT", "38", kRight), V(32, "UNIT kg/g", "46"),
+        H(120, "WEIGHT OF FISSILE ISOTOPES (URANIUM ONLY) (g)", "48", kRight),
+        V(28, "ISOTOPE CODE", "56"), V(28, "MEASUR. BASIS", "72"), V(28, "CONCISE NOTE", "73"),
+        H(60, "REPORT NO.", "74", kRight), H(48, "ENTRY NO.", "78", kRight), H(28, "", "80", kCenter)},
+        {{3, 4, "MBA/COUNTRY"}, {10, 14, "ACCOUNTANCY DATA"}, {17, 18, "CORRECTION TO"}});
+    header(l, Form::ICR);
+    l.codeCol = 7; l.codeLeft = "3"; l.codeRight = "1"; l.lineDigit = "2";
     return l;
 }
 
 Layout pirLayout() {
     Layout l;
-    l.size = QSizeF(1110, 786);
-    l.titleH = 28; l.titlePx = 20; l.labelPx = 13.5; l.headPx = 13.5; l.dataPx = 13.5;
-    const char *left[] = {"COUNTRY", "FACILITY", "MATERIAL BALANCE AREA"};
-    const Field lf[] = {Country, Facility, Mba};
-    const double ys[] = {28, 52, 76}, hs[] = {24, 24, 22};
-    for (int i = 0; i < 3; ++i)
-        l.boxes << label(0, ys[i], 276, hs[i], left[i]) << entry(276, ys[i], 78, hs[i], lf[i]);
-    const Qt::Alignment rv = Qt::AlignRight | Qt::AlignVCenter;
-    Box page = label(468, 76, 378, 22, QString()); page.field = PageText;
-    l.boxes << label(468, 28, 220, 24, "DATE") << entry(688, 28, 158, 24, Date, rv)
-            << label(468, 52, 220, 24, "REPORT NO.") << entry(688, 52, 158, 24, ReportNo, rv)
-            << page << label(846, 76, 96, 22, "SIGNATURE:") << entry(942, 76, 168, 46, Signature);
-    l.posY = 98;
-    l.marks = {{0, "1"}, {120, "5"}, {150, "9"}, {355, "19"}, {468, "25"}, {505, "28"},
-               {640, "31"}, {688, "45"}, {715, "52"}, {846, "70"}};
-    l.codeY0 = 122; l.codeY1 = 145;
-    l.codeEdges = {0, 48, 118, 276, 355, 468, 640, 688, 846, 881, 950, 1076, 1110};
-    l.codeCell = 5; l.codeLeft = "5"; l.codeRight = "4";
-    l.groupY0 = 145; l.groupY1 = 168; l.headY1 = 280;
-    l.groups = {{434, 881, "ACCOUNTANCY DATA", 13.5}, {950, 1076, "CORRECTION TO", 10}};
-    l.cols = {
-        col(0, 49, "ENTRY NO.", "1", kRight, true), col(49, 83, "CONTINUATION", "3", kLeft, true),
-        col(83, 118, "KMP CODE", "20", kLeft, true), col(118, 276, "NAME OR NUMBER OF BATCH", "21", kCenter),
-        col(276, 355, "NUMBER OF ITEMS IN BATCH", "29", kCenter), col(355, 434, "MATERIAL DESCRIPTION", "33", kCenter, true),
-        col(434, 468, "ELEMENT", "37", kCenter, true), col(468, 640, "WEIGHT OF ELEMENT", "38", kRight),
-        col(640, 688, "UNIT kg/g", "46", kLeft, true),
-        col(688, 846, "WEIGHT OF FISSILE ISOTOPES (URANIUM ONLY) (G)", "48", kRight),
-        col(846, 881, "ISOTOPE CODE", "56", kLeft, true), col(881, 916, "MEASUR. BASIS", "72", kLeft, true),
-        col(916, 950, "CONCISE NOTE", "73", kLeft, true),
-        col(950, 1029, "REPORT NO.", "74", kRight), col(1029, 1076, "ENTRY NO.", "78", kRight, true),
-        col(1076, 1110, QString(), "80", kRight)};
-    l.stripH = 12; l.rowH = 29; l.lines = 17; l.lineDigit = "5";
+    place(l, {
+        H(44, "ENTRY NO.", "1", kRight), V(28, "CONTINUATION", "3"), V(28, "KMP CODE", "20"),
+        H(170, "NAME OR NUMBER OF BATCH", "21"), H(70, "NUMBER OF ITEMS IN BATCH", "29", kRight),
+        H(150, "MATERIAL DESCRIPTION", "33"), V(28, "ELEMENT", "37"),
+        H(120, "WEIGHT OF ELEMENT", "38", kRight), V(32, "UNIT kg/g", "46"),
+        H(130, "WEIGHT OF FISSILE ISOTOPES (URANIUM ONLY) (g)", "48", kRight),
+        V(28, "ISOTOPE CODE", "56"), V(28, "MEASUR. BASIS", "72"), V(28, "CONCISE NOTE", "73"),
+        H(60, "REPORT NO.", "74", kRight), H(48, "ENTRY NO.", "78", kRight), H(28, "", "80", kCenter)},
+        {{6, 10, "ACCOUNTANCY DATA"}, {13, 14, "CORRECTION TO"}});
+    header(l, Form::PIR);
+    l.codeCol = 7; l.codeLeft = "5"; l.codeRight = "4"; l.lineDigit = "5";
     return l;
 }
 
 Layout mbrLayout() {
     Layout l;
-    l.size = QSizeF(1077, 649);
-    l.titleH = 31; l.titlePx = 22; l.labelPx = 15; l.headPx = 15; l.dataPx = 15;
-    const char *left[] = {"COUNTRY", "FACILITY", "MATERIAL BALANCE AREA"};
-    const Field lf[] = {Country, Facility, Mba};
-    const double ys[] = {31, 60, 89}, hs[] = {29, 29, 30};
-    for (int i = 0; i < 3; ++i)
-        l.boxes << label(0, ys[i], 234, hs[i], left[i]) << entry(234, ys[i], 145, hs[i], lf[i]);
-    const Qt::Alignment rv = Qt::AlignRight | Qt::AlignVCenter;
-    Box page = label(423, 89, 403, 30, QString()); page.field = PageText;
-    l.boxes << label(423, 31, 233, 29, "REPORTING PERIOD: FROM") << entry(656, 31, 170, 29, From, rv)
-            << label(826, 31, 36, 29, "TO", Qt::AlignCenter) << entry(862, 31, 121, 29, To, rv)
-            << label(423, 60, 183, 29, "REPORT NO.") << entry(606, 60, 50, 29, ReportNo, rv)
-            << page << label(826, 89, 94, 30, "SIGNATURE:") << entry(920, 89, 157, 49, Signature);
-    l.posY = 119;
-    l.marks = {{0, "1"}, {100, "5"}, {234, "9"}, {423, "25"}, {465, "28"}, {606, "31"},
-               {656, "45"}, {690, "52"}, {826, "70"}, {862, "74"}};
-    l.codeY0 = 138; l.codeY1 = 160;
-    l.codeEdges = {0, 56, 100, 234, 423, 606, 656, 826, 862, 899, 1033, 1077};
-    l.codeCell = 4; l.codeLeft = "8"; l.codeRight = "6";
-    l.groupY0 = 160; l.groupY1 = 184; l.headY1 = 302;
-    l.groups = {{379, 862, "ACCOUNTANCY DATA", 15}, {899, 1033, "CORRECTION TO", 11}};
-    Col name = col(100, 168, "ENTRY NAME", "18");
-    name.joinNext = true;
-    Col rest = col(168, 379, QString(), "22");
-    rest.shaded = true;
-    l.cols = {
-        col(0, 56, "ENTRY NO.", "1", kRight, true), col(56, 100, "CONTINUATION", "3", kLeft, true), name, rest,
-        col(379, 423, "ELEMENT", "37", kLeft, true), col(423, 606, "WEIGHT OF ELEMENT", "38", kRight),
-        col(606, 656, "UNIT kg/g", "46", kLeft, true),
-        col(656, 826, "WEIGHT OF FISSILE ISOTOPES (URANIUM ONLY) (G)", "48", kRight),
-        col(826, 862, "ISOTOPE CODE", "56", kLeft, true), col(862, 899, "CONCISE NOTE", "73", kLeft, true),
-        col(899, 983, "REPORT NO.", "74", kRight), col(983, 1033, "ENTRY NO.", "78", kRight, true),
-        col(1033, 1077, QString(), "80", kRight)};
-    l.stripH = 16; l.rowH = 22; l.lines = 15; l.lineDigit = "7";
+    Spec rest{150, "", "22", kLeft, false, true};
+    place(l, {
+        H(44, "ENTRY NO.", "1", kRight), V(28, "CONTINUATION", "3"), H(90, "ENTRY NAME", "18", kCenter), rest,
+        V(28, "ELEMENT", "37"), H(170, "WEIGHT OF ELEMENT", "38", kRight), V(32, "UNIT kg/g", "46"),
+        H(180, "WEIGHT OF FISSILE ISOTOPES (URANIUM ONLY) (g)", "48", kRight),
+        V(28, "ISOTOPE CODE", "56"), V(28, "CONCISE NOTE", "73"),
+        H(70, "REPORT NO.", "74", kRight), H(56, "ENTRY NO.", "78", kRight), H(28, "", "80", kCenter)},
+        {{4, 8, "ACCOUNTANCY DATA"}, {10, 11, "CORRECTION TO"}});
+    header(l, Form::MBR);
+    l.codeCol = 5; l.codeLeft = "8"; l.codeRight = "6"; l.lineDigit = "7";
     return l;
 }
 
@@ -201,8 +181,10 @@ const Layout &layoutFor(Form f) {
 
 // ── Painting helpers ─────────────────────────────────────────────────────────
 
-const QColor kPaper("#f7f5f5");
-const QColor kRule("#9a9a9a");
+const QColor kLabelFill("#f0f0f0");
+const QColor kShade("#d9d9d9");
+const QColor kRowRule("#a6a6a6");
+const QColor kCardInk("#666666");
 
 QFont formFont(double px, bool bold = false) {
     QFont f("Arial");
@@ -212,37 +194,57 @@ QFont formFont(double px, bool bold = false) {
     return f;
 }
 
-// Draws text in 'r', reducing the size until it fits.
-void drawFit(QPainter &p, const QRectF &r, const QString &text, Qt::Alignment align, double px,
-             bool bold = false, bool wrap = true) {
-    if (text.isEmpty()) return;
-    const int flags = int(align) | (wrap ? Qt::TextWordWrap : 0);
-    double size = px;
-    for (; size > 6; size -= 0.5) {
-        const QFontMetricsF fm(formFont(size, bold));
-        const QRectF need = fm.boundingRect(r, flags, text);
-        if (need.width() <= r.width() + 0.5 && need.height() <= r.height() + 0.5) break;
-    }
-    p.setFont(formFont(size, bold));
-    p.drawText(r, flags, text);
+bool fits(const QRectF &r, const QString &text, double px, bool bold, int flags) {
+    const QRectF need = QFontMetricsF(formFont(px, bold)).boundingRect(r, flags, text);
+    return need.width() <= r.width() + 0.5 && need.height() <= r.height() + 0.5;
 }
 
-// Vertical heading, read from bottom to top and started at the bottom of the cell.
-void drawVertical(QPainter &p, const QRectF &r, const QString &text, double px) {
+// The largest size, at most 'px', at which every text fits its rectangle: one
+// type size for a whole set of cells.
+double commonSize(const QList<QPair<QRectF, QString>> &cells, double px, bool bold) {
+    double size = px;
+    for (const auto &c : cells)
+        while (size > 6 && !fits(c.first, c.second, size, bold, Qt::AlignCenter | Qt::TextWordWrap)) size -= 0.25;
+    return size;
+}
+
+QRectF headingRect(const Layout &l, int i) {
+    const Col &c = l.cols[i];
+    double top = l.groupY0;
+    for (const Group &g : l.groups) if (c.x0 >= g.x0 - 0.5 && c.x1 <= g.x1 + 0.5) top = l.groupY1;
+    return QRectF(c.x0, top, c.x1 - c.x0, l.headY1 - top);
+}
+
+// Text area of a heading: rotated for vertical headings (width and height swapped).
+QRectF headingTextRect(const QRectF &r, bool vertical) {
+    return vertical ? QRectF(0, 0, r.height() - 8, r.width() - 4) : r.adjusted(3, 3, -3, -3);
+}
+
+double headingSize(const Layout &l) {
+    QList<QPair<QRectF, QString>> cells;
+    for (int i = 0; i < l.cols.size(); ++i)
+        if (!l.cols[i].head.isEmpty()) cells << qMakePair(headingTextRect(headingRect(l, i), l.cols[i].vertical), l.cols[i].head);
+    return commonSize(cells, kHeadPx, true);
+}
+
+void drawHeading(QPainter &p, const QRectF &r, const QString &text, bool vertical, double px) {
     if (text.isEmpty()) return;
+    p.setFont(formFont(px, true));
+    if (!vertical) { p.drawText(headingTextRect(r, false), Qt::AlignCenter | Qt::TextWordWrap, text); return; }
+    // Read from bottom to top, as on the printed form.
     p.save();
-    p.translate(r.left(), r.bottom());
+    p.translate(r.left() + 2, r.bottom() - 4);
     p.rotate(-90);
-    drawFit(p, QRectF(5, 1, r.height() - 8, r.width() - 2), text, Qt::AlignLeft | Qt::AlignVCenter, px);
+    p.drawText(headingTextRect(r, true), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap, text);
     p.restore();
 }
 
-// One line of data: elided to the cell.
+// One entry: on one line, shortened with "…" if it is longer than the cell.
 void drawCell(QPainter &p, const QRectF &r, const QString &text, Qt::Alignment align, double px) {
     if (text.isEmpty()) return;
     const QFont f = formFont(px);
     p.setFont(f);
-    const QRectF in = r.adjusted(3, 0, -3, 0);
+    const QRectF in = r.adjusted(5, 0, -5, 0);
     const QString shown = QFontMetricsF(f).elidedText(text, Qt::ElideRight, in.width());
     p.drawText(in, int(align | Qt::AlignVCenter), shown);
 }
@@ -261,21 +263,24 @@ QString fieldText(const Report &r, Field f, int page, int pages) {
     }
 }
 
-void paintSignature(QPainter &p, const QRectF &box, const Report &r, double px) {
-    if (r.signature.isEmpty()) return;
-    QFont f("Brush Script MT");
-    f.setStyleHint(QFont::Cursive);
-    f.setItalic(true);
-    f.setPixelSize(qRound(px * 1.35));
+void paintSignature(QPainter &p, const QRectF &box, const Report &r) {
     p.save();
-    p.setPen(QColor("#1a2a6c"));
-    p.setFont(f);
-    const QRectF in = box.adjusted(8, 2, -6, -px * 0.8);
-    p.drawText(in, Qt::AlignLeft | Qt::AlignVCenter,
-               QFontMetricsF(f).elidedText(r.signature, Qt::ElideRight, in.width()));
     p.setPen(Qt::black);
-    p.setFont(formFont(px * 0.6));
-    p.drawText(box.adjusted(8, 0, -6, -1), Qt::AlignRight | Qt::AlignBottom, r.signedAt);
+    p.setFont(formFont(kLabelPx * 0.85, true));
+    p.drawText(box.adjusted(6, 3, -6, -3), Qt::AlignLeft | Qt::AlignTop, "SIGNATURE");
+    if (!r.signature.isEmpty()) {
+        QFont f("Brush Script MT");
+        f.setStyleHint(QFont::Cursive);
+        f.setItalic(true);
+        f.setPixelSize(19);
+        p.setPen(QColor("#1a2a6c"));
+        p.setFont(f);
+        const QRectF in = box.adjusted(10, 12, -8, -10);
+        p.drawText(in, Qt::AlignLeft | Qt::AlignVCenter, QFontMetricsF(f).elidedText(r.signature, Qt::ElideRight, in.width()));
+        p.setPen(Qt::black);
+        p.setFont(formFont(8.5));
+        p.drawText(box.adjusted(6, 0, -6, -3), Qt::AlignRight | Qt::AlignBottom, r.signedAt);
+    }
     p.restore();
 }
 
@@ -305,6 +310,22 @@ bool isReceipt(const QString &code)  { return QStringList{"RD", "RF", "RN", "RS"
 bool isShipment(const QString &code) { return QStringList{"SD", "SF", "SN"}.contains(code); }
 
 QString itemsText(int n) { return n > 0 ? QString::number(n) : QString(); }
+
+// Whether a record of the operator belongs to the MBA of the report. A record
+// without an MBA belongs to the only MBA of the facility; a report without an
+// MBA takes every record.
+struct MbaFilter {
+    QString mba;
+    bool single = true;
+    explicit MbaFilter(const QString &m) : mba(m.trimmed()) {
+        single = DatabaseManager::instance().registeredMBAs().size() <= 1;
+    }
+    bool operator()(const QString &recordMba) const {
+        const QString r = recordMba.trimmed();
+        if (mba.isEmpty() || r == mba) return true;
+        return r.isEmpty() && single;
+    }
+};
 
 int elementOrder(const QString &e) {
     const int i = QString("ENDPT").indexOf(e);
@@ -449,7 +470,7 @@ struct PilItem { int id = 0; QString kmp, batch, desc, element; double grams = 0
 QList<PilItem> pilItems(const QString &mba) {
     QList<PilItem> out;
     const QMap<QString, QString> kmpMba = kmpMbas();
-    const bool single = DatabaseManager::instance().registeredMBAs().size() <= 1;
+    const MbaFilter belongs(mba);
     QSqlQuery q(QSqlDatabase::database());
     q.exec("SELECT l.id, l.kmp, l.batch, l.desc, l.element, l.weight_elem, l.weight_fissile, l.weight_pu, "
            "COALESCE(NULLIF(l.mba, ''), b.mba) AS bmba, b.physical_form, "
@@ -460,10 +481,7 @@ QList<PilItem> pilItems(const QString &mba) {
     while (q.next()) {
         QString where = q.value("bmba").toString().trimmed();
         if (where.isEmpty()) where = kmpMba.value(q.value("kmp").toString().trimmed());
-        if (!mba.isEmpty()) {
-            if (!where.isEmpty() && where != mba) continue;
-            if (where.isEmpty() && !single) continue;
-        }
+        if (!belongs(where)) continue;
         PilItem it;
         it.id = q.value("id").toInt();
         it.kmp = q.value("kmp").toString().trimmed();
@@ -481,7 +499,56 @@ QList<PilItem> pilItems(const QString &mba) {
     return out;
 }
 
+// An entry of the operator's MBR belongs to a report of the same balance
+// period: the same start (the end of the operator's period may still be
+// moving), or a period inside the report's. Entries without a period count.
+bool mbrPeriodMatches(const QString &pf, const QString &pt, const QString &f, const QString &t) {
+    if (pf.isEmpty()) return true;
+    if (pf == f) return true;
+    return pf >= f && !pt.isEmpty() && pt <= t;
+}
+
 } // namespace
+
+Coverage coverage(const QString &mba) {
+    Coverage c;
+    const MbaFilter belongs(mba);
+    QSqlQuery q(QSqlDatabase::database());
+    q.exec("SELECT h.record_date, COALESCE(NULLIF(h.mba, ''), b.mba) AS mba FROM history h "
+           "LEFT JOIN batches b ON b.id = h.batch_id");
+    while (q.next()) {
+        if (!belongs(q.value("mba").toString())) continue;
+        const QDate d = QDate::fromString(q.value("record_date").toString().left(10), "yyyy-MM-dd");
+        if (!d.isValid()) continue;
+        ++c.icdLines;
+        if (!c.first.isValid() || d < c.first) c.first = d;
+        if (!c.last.isValid() || d > c.last) c.last = d;
+    }
+    QSqlQuery m(QSqlDatabase::database());
+    m.exec("SELECT mba, period_from, period_to FROM mbr_entries WHERE COALESCE(source, '') NOT LIKE 'ICR:%' "
+           "ORDER BY id DESC");
+    while (m.next()) {
+        if (!belongs(m.value("mba").toString())) continue;
+        const QDate f = QDate::fromString(m.value("period_from").toString(), "yyyy-MM-dd");
+        const QDate t = QDate::fromString(m.value("period_to").toString(), "yyyy-MM-dd");
+        if (!f.isValid() || !t.isValid()) continue;
+        ++c.mbrEntries;
+        if (!c.mbrFrom.isValid()) { c.mbrFrom = f; c.mbrTo = t; }   // the latest entry
+    }
+    return c;
+}
+
+QStringList reportMbas() {
+    QStringList out = DatabaseManager::instance().registeredMBAs();
+    QSqlQuery q(QSqlDatabase::database());
+    q.exec("SELECT mba FROM batches UNION SELECT mba FROM history UNION SELECT mba FROM lii_manual "
+           "UNION SELECT mba FROM mbr_entries");
+    while (q.next()) {
+        const QString m = q.value(0).toString().trimmed();
+        if (!m.isEmpty() && !out.contains(m)) out << m;
+    }
+    return out;
+}
 
 // ── Public helpers ───────────────────────────────────────────────────────────
 
@@ -571,9 +638,11 @@ Report buildIcr(const QString &mba, const QDate &from, const QDate &to, const QS
     q.addBindValue(to.toString("yyyy-MM-dd"));
     q.exec();
     int n = 0;
+    const MbaFilter belongs(r.mba);
     while (q.next()) {
-        const QString lineMba = q.value("mba").toString().trimmed();
-        if (!r.mba.isEmpty() && lineMba != r.mba) continue;
+        QString lineMba = q.value("mba").toString().trimmed();
+        if (!belongs(lineMba)) continue;
+        if (lineMba.isEmpty()) lineMba = r.mba;
         const QString code = q.value("change_type").toString().left(2).toUpper();
         QString element = elementCode(q.value("element_code").toString());
         if (element.isEmpty()) element = elementCode(q.value("element").toString());
@@ -604,6 +673,10 @@ Report buildIcr(const QString &mba, const QDate &from, const QDate &to, const QS
     r.note = QString("%1 line(s) from the Inventory Change Document (CSA 2.3) dated %2 to %3%4.")
              .arg(n).arg(from.toString("yyyy-MM-dd"), to.toString("yyyy-MM-dd"),
                   r.mba.isEmpty() ? QString(" (all MBAs)") : QString(" in MBA %1").arg(r.mba));
+    const Coverage c = coverage(r.mba);
+    if (c.icdLines > n)
+        r.note += QString(" The ICD has %1 line(s) of this MBA in all, dated %2 to %3.")
+                  .arg(c.icdLines).arg(c.first.toString("yyyy-MM-dd"), c.last.toString("yyyy-MM-dd"));
     finish(r);
     return r;
 }
@@ -647,12 +720,13 @@ Report buildMbr(const QString &mba, const QDate &from, const QDate &to, const QS
     };
     QMap<QString, Element> el;
     QString lastDate;
+    const MbaFilter belongs(r.mba);
     QSqlQuery q(QSqlDatabase::database());
     q.exec("SELECT h.record_date, h.change_type, h.increase_u, h.decrease_u, h.weight_iso, h.element_code, "
            "COALESCE(NULLIF(h.mba, ''), b.mba) AS mba, b.element "
            "FROM history h LEFT JOIN batches b ON b.id = h.batch_id ORDER BY h.record_date, h.id");
     while (q.next()) {
-        if (!r.mba.isEmpty() && q.value("mba").toString().trimmed() != r.mba) continue;
+        if (!belongs(q.value("mba").toString())) continue;
         const QString d = q.value("record_date").toString().left(10);
         if (d > lastDate) lastDate = d;
         if (d > t) continue;
@@ -675,12 +749,11 @@ Report buildMbr(const QString &mba, const QDate &from, const QDate &to, const QS
     //    screen totals from the ICD are counted in step 1.
     int entered = 0;
     QSqlQuery m(QSqlDatabase::database());
-    m.prepare("SELECT id, entry_name, element, weight, unit, fissile FROM mbr_entries "
-              "WHERE COALESCE(source, '') NOT LIKE 'ICR:%' AND COALESCE(mba, '') = ? "
-              "AND COALESCE(period_from, '') = ? AND COALESCE(period_to, '') = ? ORDER BY id");
-    m.addBindValue(r.mba); m.addBindValue(f); m.addBindValue(t);
-    m.exec();
+    m.exec("SELECT id, entry_name, element, weight, unit, fissile, mba, period_from, period_to FROM mbr_entries "
+           "WHERE COALESCE(source, '') NOT LIKE 'ICR:%' ORDER BY id");
     while (m.next()) {
+        if (!belongs(m.value("mba").toString())) continue;
+        if (!mbrPeriodMatches(m.value("period_from").toString(), m.value("period_to").toString(), f, t)) continue;
         const double factor = m.value("unit").toString().trimmed().toUpper() == "KG" ? 1000.0 : 1.0;
         Amount a{m.value("weight").toDouble() * factor, m.value("fissile").toDouble() * factor};
         el[elementCode(m.value("element").toString())].entered[m.value("entry_name").toString().trimmed().toUpper()]
@@ -757,6 +830,10 @@ Report buildMbr(const QString &mba, const QDate &from, const QDate &to, const QS
                      "entered in the operator's MBR (CSA 2.5) for this MBA and period.%3")
              .arg(r.mba.isEmpty() ? QString() : QString(" of MBA %1").arg(r.mba)).arg(entered)
              .arg(listingIsEnding ? QString() : QString(" PE and MF are left out: changes were booked after the period."));
+    const Coverage c = coverage(r.mba);
+    if (c.mbrEntries > 0 && (c.mbrFrom != from || c.mbrTo != to))
+        r.note += QString(" The operator's latest MBR (CSA 2.5) for this MBA covers %1 to %2.")
+                  .arg(c.mbrFrom.toString("yyyy-MM-dd"), c.mbrTo.toString("yyyy-MM-dd"));
     finish(r);
     return r;
 }
@@ -768,6 +845,9 @@ void paintPage(QPainter &p, const QRectF &target, const Report &r, int page) {
     const double scale = qMin(target.width() / l.size.width(), target.height() / l.size.height());
     const QSizeF drawn = l.size * scale;
     const int pages = pageCount(r);
+    static QMap<int, double> headPx;         // one heading size per form
+    if (!headPx.contains(int(r.form))) headPx.insert(int(r.form), headingSize(l));
+    const double hpx = headPx.value(int(r.form));
 
     p.save();
     p.setRenderHint(QPainter::Antialiasing, true);
@@ -776,94 +856,83 @@ void paintPage(QPainter &p, const QRectF &target, const Report &r, int page) {
                 target.top() + (target.height() - drawn.height()) / 2);
     p.scale(scale, scale);
 
-    const QRectF all(QPointF(0, 0), l.size);
     const double W = l.size.width();
-    QPen major(Qt::black, 1.6);
-    QPen minor(Qt::black, 1.0);
-    QPen rule(kRule, 0.8);
+    const QPen frame(Qt::black, 1.4), grid(Qt::black, 0.7), rowRule(kRowRule, 0.5);
+    const double yStrip = l.headY1, yLines = l.headY1 + l.stripH, yEnd = yLines + l.rowH * l.lines;
+    const QRectF form(0, 0, W, yEnd);
 
-    p.fillRect(all, kPaper);
+    p.fillRect(QRectF(QPointF(0, 0), l.size), Qt::white);
 
     // Title
     p.setPen(Qt::black);
-    drawFit(p, QRectF(0, 0, W, l.titleH), formTitle(r.form), Qt::AlignCenter, l.titlePx, true, false);
+    p.setFont(formFont(kTitlePx, true));
+    p.drawText(QRectF(0, 0, W, l.titleH), Qt::AlignCenter, formTitle(r.form));
 
-    // Header boxes
+    // Header block
     for (const Box &b : l.boxes) {
-        if (b.white) p.fillRect(b.r, Qt::white);
-        if (b.border) { p.setPen(minor); p.drawRect(b.r); }
+        p.fillRect(b.r, b.white ? QColor(Qt::white) : kLabelFill);
+        p.setPen(grid);
+        p.drawRect(b.r);
         p.setPen(Qt::black);
-        const QString text = b.field == Static ? b.text : fieldText(r, b.field, page, pages);
-        if (b.field == Signature) { paintSignature(p, b.r, r, l.labelPx); continue; }
-        const QRectF in = b.r.adjusted(4, 2, -4, -2);
-        drawFit(p, in, text, b.align, l.labelPx, false, false);
+        if (b.field == Signature) { paintSignature(p, b.r, r); continue; }
+        const QRectF in = b.r.adjusted(7, 0, -7, 0);
+        if (b.field == Static || b.field == PageText) {
+            p.setFont(formFont(kLabelPx, true));
+            p.drawText(in, int(b.align), b.field == Static ? b.text : fieldText(r, b.field, page, pages));
+        } else {
+            drawCell(p, b.r.adjusted(2, 0, -2, 0), fieldText(r, b.field, page, pages), b.align, kValuePx);
+        }
     }
 
-    // Card columns of the header block
-    p.setFont(formFont(9));
-    for (const auto &m : l.marks)
-        p.drawText(QRectF(m.first + 2, l.posY, 40, l.codeY0 - l.posY), Qt::AlignLeft | Qt::AlignBottom, m.second);
-
-    // Report-type row
-    p.setPen(major);
-    p.drawLine(QPointF(0, l.codeY0), QPointF(W, l.codeY0));
-    p.setPen(minor);
-    for (int i = 0; i + 1 < l.codeEdges.size(); ++i) {
-        const QRectF cell(l.codeEdges[i], l.codeY0, l.codeEdges[i + 1] - l.codeEdges[i], l.codeY1 - l.codeY0);
-        p.drawRect(cell);
+    // Report-type row: the code of the report and the line type of the header record.
+    for (int i = 0; i < l.cols.size(); ++i) {
+        const Col &c = l.cols[i];
+        const QRectF cell(c.x0, l.codeY0, c.x1 - c.x0, l.codeY1 - l.codeY0);
+        p.fillRect(cell, Qt::white);
+        p.setPen(grid);
+        p.drawLine(cell.topLeft(), cell.topRight());
         p.setPen(Qt::black);
-        if (i == l.codeCell) drawFit(p, cell.adjusted(4, 0, -2, 0), l.codeLeft, Qt::AlignLeft | Qt::AlignVCenter, l.labelPx);
-        if (i == l.codeEdges.size() - 2)
-            drawFit(p, cell.adjusted(2, 0, -4, 0), l.codeRight, Qt::AlignRight | Qt::AlignVCenter, l.labelPx, true);
-        p.setPen(minor);
+        if (i == l.codeCol) drawCell(p, cell, l.codeLeft, Qt::AlignLeft, kDataPx);
+        if (i == l.cols.size() - 1) {
+            p.setFont(formFont(kDataPx, true));
+            p.drawText(cell, Qt::AlignCenter, l.codeRight);
+        }
     }
 
     // Column headings
     for (const Group &g : l.groups) {
         const QRectF gr(g.x0, l.groupY0, g.x1 - g.x0, l.groupY1 - l.groupY0);
-        p.setPen(minor);
+        p.fillRect(gr, kLabelFill);
+        p.setPen(grid);
         p.drawRect(gr);
         p.setPen(Qt::black);
-        drawFit(p, gr, g.text, Qt::AlignCenter, g.px, false, false);
+        p.setFont(formFont(kGroupPx, true));
+        p.drawText(gr, Qt::AlignCenter, g.text);
     }
-    auto inGroup = [&](const Col &c) {
-        for (const Group &g : l.groups) if (c.x0 >= g.x0 - 0.5 && c.x1 <= g.x1 + 0.5) return true;
-        return false;
-    };
     for (int i = 0; i < l.cols.size(); ++i) {
-        const Col &c = l.cols[i];
-        if (i > 0 && l.cols[i - 1].joinNext) continue;     // drawn with the previous column
-        const double top = inGroup(c) ? l.groupY1 : l.groupY0;
-        const double x1 = c.joinNext && i + 1 < l.cols.size() ? l.cols[i + 1].x1 : c.x1;
-        const QRectF hr(c.x0, top, x1 - c.x0, l.headY1 - top);
-        p.setPen(minor);
+        const QRectF hr = headingRect(l, i);
+        p.fillRect(hr, l.cols[i].shaded ? kShade : kLabelFill);
+        p.setPen(grid);
         p.drawRect(hr);
         p.setPen(Qt::black);
-        if (c.vertical) drawVertical(p, hr, c.head, l.headPx);
-        else {
-            // ICR: "ENTRY NO." is printed small and horizontally.
-            const double px = (r.form == Form::ICR && i == 0) ? l.headPx * 0.75 : l.headPx;
-            drawFit(p, hr.adjusted(2, 2, -2, -2), c.head, Qt::AlignCenter, px);
-        }
+        drawHeading(p, hr, l.cols[i].head, l.cols[i].vertical, hpx);
     }
-    p.setPen(major);
-    p.drawLine(QPointF(0, l.headY1), QPointF(W, l.headY1));
 
     // Card columns of the lines
-    const double y0 = l.headY1, yLines = l.headY1 + l.stripH;
-    const double yEnd = yLines + l.rowH * l.lines;
-    p.setPen(Qt::black);
-    p.setFont(formFont(9));
-    for (const Col &c : l.cols)
-        p.drawText(QRectF(c.x0 + 2, y0, c.x1 - c.x0, l.stripH), Qt::AlignLeft | Qt::AlignVCenter, c.pos);
+    p.setPen(kCardInk);
+    p.setFont(formFont(kCardPx));
+    for (const Col &c : l.cols) {
+        p.fillRect(QRectF(c.x0, yStrip, c.x1 - c.x0, l.stripH), Qt::white);
+        p.drawText(QRectF(c.x0 + 3, yStrip, c.x1 - c.x0 - 3, l.stripH), Qt::AlignLeft | Qt::AlignVCenter, c.pos);
+    }
 
     // Lines
     const int first = page * l.lines;
     for (int i = 0; i < l.lines; ++i) {
         const double y = yLines + i * l.rowH;
         for (const Col &c : l.cols)
-            if (!c.shaded) p.fillRect(QRectF(c.x0, y, c.x1 - c.x0, l.rowH), Qt::white);
-        p.setPen(i == 0 ? minor : rule);
+            p.fillRect(QRectF(c.x0, y, c.x1 - c.x0, l.rowH), c.shaded ? kShade : QColor(Qt::white));
+        p.setPen(i == 0 ? grid : rowRule);
         for (const Col &c : l.cols)
             if (!c.shaded) p.drawLine(QPointF(c.x0, y), QPointF(c.x1, y));
         p.setPen(Qt::black);
@@ -872,24 +941,38 @@ void paintPage(QPainter &p, const QRectF &target, const Report &r, int page) {
             const QStringList &cells = r.lines[idx];
             for (int k = 0; k < l.cols.size() - 1 && k < cells.size(); ++k) {
                 const Col &c = l.cols[k];
-                drawCell(p, QRectF(c.x0, y, c.x1 - c.x0, l.rowH), cells[k], c.align, l.dataPx);
+                if (!c.shaded) drawCell(p, QRectF(c.x0, y, c.x1 - c.x0, l.rowH), cells[k], c.align, kDataPx);
             }
         }
         const Col &last = l.cols.last();
-        drawCell(p, QRectF(last.x0, y, last.x1 - last.x0, l.rowH), l.lineDigit, Qt::AlignRight, l.dataPx);
-    }
-    // Column rules through the card-column strip and the lines; the MBR
-    // entry-name field has its rule after the code part on the lines only.
-    p.setPen(minor);
-    for (int i = 1; i < l.cols.size(); ++i) {
-        const double top = l.cols[i - 1].joinNext ? yLines : y0;
-        p.drawLine(QPointF(l.cols[i].x0, top), QPointF(l.cols[i].x0, yEnd));
+        p.setPen(kCardInk);
+        drawCell(p, QRectF(last.x0, y, last.x1 - last.x0, l.rowH), l.lineDigit, Qt::AlignHCenter, kDataPx);
+        p.setPen(Qt::black);
     }
 
-    // Outer frame and title rule
-    p.setPen(major);
+    // Column rules in the report-type row and through the lines (the headings
+    // have their own boxes, so group headings are not crossed).
+    p.setPen(grid);
+    for (int i = 1; i < l.cols.size(); ++i) {
+        p.drawLine(QPointF(l.cols[i].x0, l.codeY0), QPointF(l.cols[i].x0, l.codeY1));
+        p.drawLine(QPointF(l.cols[i].x0, l.headY1), QPointF(l.cols[i].x0, yEnd));
+    }
+    p.drawLine(QPointF(0, yLines), QPointF(W, yLines));
+
+    // Frame, and the rules that close the header, the headings and the title.
+    p.setPen(frame);
     p.drawLine(QPointF(0, l.titleH), QPointF(W, l.titleH));
-    p.drawRect(all.adjusted(0.8, 0.8, -0.8, -0.8));
+    p.drawLine(QPointF(0, l.codeY0), QPointF(W, l.codeY0));
+    p.drawLine(QPointF(0, l.headY1), QPointF(W, l.headY1));
+    p.drawRect(form.adjusted(0.7, 0.7, -0.7, -0.7));
+
+    // Footer: what the page is, below the form.
+    p.setPen(kCardInk);
+    p.setFont(formFont(8.5));
+    p.drawText(QRectF(2, yEnd + 2, W - 4, l.size.height() - yEnd - 2), Qt::AlignLeft | Qt::AlignTop,
+               QString("%1 — %2").arg(shortName(r.form), longName(r.form)));
+    p.drawText(QRectF(2, yEnd + 2, W - 4, l.size.height() - yEnd - 2), Qt::AlignRight | Qt::AlignTop,
+               QString("Page %1 of %2").arg(page + 1).arg(pages));
     p.restore();
 }
 

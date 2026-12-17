@@ -3,7 +3,7 @@ TARGET = AIR
 QT += core gui widgets sql printsupport svg
 
 CONFIG += c++17
-VERSION = 2.4.0
+VERSION = 2.5.0
 
 # Source Directories
 INCLUDEPATH += src \

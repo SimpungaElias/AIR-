@@ -11,19 +11,18 @@ class QPushButton;
 class QSpinBox;
 class QTableWidget;
 class QGroupBox;
+class QScrollArea;
 
-// Draws one page of a Code 10 report form at the width of the widget.
+// Draws one page of a Code 10 report form, at the size it is given.
 class Code10Canvas : public QWidget {
     Q_OBJECT
 public:
     explicit Code10Canvas(QWidget *parent = nullptr);
     void setReport(const Code10::Report &r, int page);
-    bool hasHeightForWidth() const override { return true; }
-    int heightForWidth(int w) const override;
-    QSize sizeHint() const override;
+    void setDisplayWidth(int w);           // the page keeps its proportions
+    int heightFor(int w) const;
 protected:
     void paintEvent(QPaintEvent *) override;
-    void resizeEvent(QResizeEvent *) override;
 private:
     Code10::Report report;
     int page = 0;
@@ -55,6 +54,13 @@ public:
     bool deleteLine();             // Delete Selected
     bool restoreLine();            // Restore the operator's line
     void clearLine();              // Clear Form
+    // The period of the report (ICR, MBR); the date of the inventory (PIR).
+    void setPeriod(const QDate &from, const QDate &to);
+    void setInventoryDate(const QDate &d);
+    void setMba(const QString &mba);
+    // Opens the report on the operator's data: ICR — every ICD line of the MBA;
+    // MBR — the period of the operator's latest MBR.
+    void usePeriodOfData();
 
 public slots:
     void refresh();            // reloads MBAs and rebuilds the report
@@ -64,7 +70,13 @@ public slots:
 signals:
     void reportChanged();      // the inspector changed a line
 
+protected:
+    void showEvent(QShowEvent *e) override;
+    bool eventFilter(QObject *o, QEvent *e) override;
+
 private:
+    void applyDefaultPeriod();
+    void fitCanvas();
     void rebuild();
     void showPage(int page);
     void saveChoices();
@@ -99,6 +111,12 @@ private:
     QLabel *lblPage = nullptr;
     QLabel *lblNote = nullptr;
     Code10Canvas *canvas = nullptr;
+    QScrollArea *scroll = nullptr;   // the form: scrolls sideways
+    QScrollArea *page_ = nullptr;    // the whole page: scrolls up and down
+    QComboBox *comboZoom = nullptr;
+    QPushButton *btnPeriod = nullptr;
+    bool periodChosen = false;     // the inspector chose the period: keep it
+    bool shownOnce = false;
 };
 
 #endif // REGULATORFORMWIDGET_H

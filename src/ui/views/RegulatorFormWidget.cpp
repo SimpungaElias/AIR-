@@ -27,32 +27,32 @@
 #include <QSplitter>
 #include <QTableWidget>
 #include <QDoubleValidator>
+#include <QEvent>
+#include <QShowEvent>
+#include <QScrollBar>
 
 using Code10::Form;
 
 // ── Canvas ───────────────────────────────────────────────────────────────────
 
 Code10Canvas::Code10Canvas(QWidget *parent) : QWidget(parent) {
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 }
 
 void Code10Canvas::setReport(const Code10::Report &r, int p) {
     report = r;
     page = p;
-    setMinimumHeight(heightForWidth(width()));
     update();
 }
 
-int Code10Canvas::heightForWidth(int w) const {
+int Code10Canvas::heightFor(int w) const {
     const QSizeF s = Code10::pageSize(report.form);
     return qRound((w - 12) * s.height() / s.width()) + 12;
 }
 
-QSize Code10Canvas::sizeHint() const { return QSize(1100, heightForWidth(1100)); }
-
-void Code10Canvas::resizeEvent(QResizeEvent *) {
-    const int h = heightForWidth(width());
-    if (minimumHeight() != h) setMinimumHeight(h);
+void Code10Canvas::setDisplayWidth(int w) {
+    const QSize size(w, heightFor(w));
+    if (this->size() != size) setFixedSize(size);
 }
 
 void Code10Canvas::paintEvent(QPaintEvent *) {
@@ -67,17 +67,6 @@ namespace {
 
 QString settingsKey(Form f, const QString &name) {
     return QString("Regulator/%1/%2").arg(Code10::shortName(f), name);
-}
-
-// The month of the latest change in the operator's ICD, so the ICR opens on data.
-QDate latestChangeDate() {
-    QSqlQuery q(QSqlDatabase::database());
-    q.exec("SELECT MAX(record_date) FROM history");
-    if (q.next()) {
-        const QDate d = QDate::fromString(q.value(0).toString().left(10), "yyyy-MM-dd");
-        if (d.isValid()) return d;
-    }
-    return QDate::currentDate();
 }
 
 QString signatoryName() {
@@ -96,8 +85,13 @@ QString signatoryName() {
 
 RegulatorFormWidget::RegulatorFormWidget(Form form, bool compact, QWidget *parent)
     : QWidget(parent), kind(form) {
-    QVBoxLayout *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(compact ? 0 : 10, compact ? 6 : 10, compact ? 0 : 10, compact ? 0 : 10);
+    // Everything is on one page that scrolls up and down (and sideways when the
+    // window is narrower than the controls), so the page never widens the window.
+    QVBoxLayout *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    QWidget *body = new QWidget;
+    QVBoxLayout *layout = new QVBoxLayout(body);
+    layout->setContentsMargins(compact ? 0 : 10, compact ? 6 : 10, compact ? 4 : 14, compact ? 0 : 10);
     layout->setSpacing(8);
 
     if (!compact) {
@@ -144,35 +138,23 @@ RegulatorFormWidget::RegulatorFormWidget(Form form, bool compact, QWidget *paren
         dateInventory->setToolTip("Date of the physical inventory taking");
         bar->addWidget(dateInventory);
     } else {
-        QDate from, to;
-        if (form == Form::MBR && s.contains("MBR/periodFrom")) {
-            from = QDate::fromString(s.value("MBR/periodFrom").toString(), "yyyy-MM-dd");
-            to = QDate::fromString(s.value("MBR/periodTo").toString(), "yyyy-MM-dd");
-        }
-        if (s.contains(settingsKey(form, "from"))) {
-            from = QDate::fromString(s.value(settingsKey(form, "from")).toString(), "yyyy-MM-dd");
-            to = QDate::fromString(s.value(settingsKey(form, "to")).toString(), "yyyy-MM-dd");
-        }
-        if (!from.isValid() || !to.isValid()) {
-            const QDate last = latestChangeDate();
-            if (form == Form::ICR) {
-                from = QDate(last.year(), last.month(), 1);
-                to = from.addMonths(1).addDays(-1);
-            } else {
-                from = QDate(last.year(), 1, 1);
-                to = QDate::currentDate();
-            }
-        }
+        // The period opens on the operator's data (see applyDefaultPeriod).
         bar->addWidget(new QLabel(form == Form::ICR ? "Period from:" : "Reporting period from:"));
-        dateFrom = new QDateEdit(from);
+        dateFrom = new QDateEdit(QDate::currentDate());
         bar->addWidget(dateFrom);
         bar->addWidget(new QLabel("to:"));
-        dateTo = new QDateEdit(to);
+        dateTo = new QDateEdit(QDate::currentDate());
         bar->addWidget(dateTo);
         for (QDateEdit *d : {dateFrom, dateTo}) {
             d->setCalendarPopup(true);
             d->setDisplayFormat("yyyy-MM-dd");
         }
+        btnPeriod = UiHelpers::styledButton(form == Form::ICR ? "All ICD Lines" : "Operator's MBR Period",
+                                            "#ecf0f1", "#003366", "#003366", "1px solid #003366");
+        btnPeriod->setToolTip(form == Form::ICR
+            ? "Set the period to cover every line of the operator's Inventory Change Document (CSA 2.3) for this MBA"
+            : "Set the period to the one of the operator's latest Material Balance Report (CSA 2.5) for this MBA");
+        bar->addWidget(btnPeriod);
     }
     bar->addWidget(new QLabel("Report No.:"));
     spinReportNo = new QSpinBox;
@@ -181,6 +163,22 @@ RegulatorFormWidget::RegulatorFormWidget(Form form, bool compact, QWidget *paren
     spinReportNo->setValue(s.value(settingsKey(form, "reportNo"), defaultNo).toInt());
     bar->addWidget(spinReportNo);
     bar->addStretch();
+    layout->addLayout(bar);
+
+    // Second row: how the form is shown, and what can be done with it.
+    bar = new QHBoxLayout;
+    bar->setSpacing(8);
+    bar->addWidget(new QLabel("Zoom:"));
+    comboZoom = new QComboBox;
+    comboZoom->addItem("Fit width", 0.0);
+    for (int z : {75, 100, 125, 150}) comboZoom->addItem(QString("%1 %").arg(z), z / 100.0);
+    comboZoom->setToolTip("Size of the form on the screen; at 100 % and above the form scrolls sideways");
+    {
+        const int i = comboZoom->findText(s.value("Regulator/zoom", "100 %").toString());
+        comboZoom->setCurrentIndex(i >= 0 ? i : 2);
+    }
+    bar->addWidget(comboZoom);
+    bar->addSpacing(12);
 
     btnPrev = UiHelpers::styledButton("◀", "#ecf0f1", "#003366", "#003366", "1px solid #003366");
     btnNext = UiHelpers::styledButton("▶", "#ecf0f1", "#003366", "#003366", "1px solid #003366");
@@ -191,6 +189,7 @@ RegulatorFormWidget::RegulatorFormWidget(Form form, bool compact, QWidget *paren
     bar->addWidget(btnPrev);
     bar->addWidget(lblPage);
     bar->addWidget(btnNext);
+    bar->addStretch();
 
     btnSign = UiHelpers::styledButton("Sign Report", "#27ae60", "white", "#003366");
     btnSign->setToolTip("Sign the report as State Safeguards Inspector (password required). The signature "
@@ -208,22 +207,39 @@ RegulatorFormWidget::RegulatorFormWidget(Form form, bool compact, QWidget *paren
     layout->addWidget(lblNote);
 
     canvas = new Code10Canvas;
-    QScrollArea *scroll = new QScrollArea;
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
+    canvas->setReport(current, 0);
+    // The form at its full height, scrolling sideways when it is wider than
+    // the window; the inspector's line editor and the list of lines below it.
+    // The page as a whole scrolls up and down.
+    scroll = new QScrollArea;
+    scroll->setWidgetResizable(false);
+    scroll->setFrameShape(QFrame::StyledPanel);
+    scroll->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setStyleSheet("QScrollArea { background: #ecf0f1; }");
     scroll->setWidget(canvas);
-    // The form above; the inspector's line editor and the lines below.
-    QSplitter *split = new QSplitter(Qt::Vertical);
-    split->setChildrenCollapsible(false);
-    split->addWidget(scroll);
-    split->addWidget(buildEditor());
-    split->setStretchFactor(0, 3);
-    split->setStretchFactor(1, 2);
-    layout->addWidget(split, 1);
+    scroll->viewport()->installEventFilter(this);
 
-    connect(comboMBA, &QComboBox::currentTextChanged, this, [this]() { rebuild(); });
+    layout->addWidget(scroll);
+    layout->addWidget(buildEditor(), 1);
+    page_ = new QScrollArea;
+    page_->setWidgetResizable(true);
+    page_->setFrameShape(QFrame::NoFrame);
+    page_->setWidget(body);
+    outer->addWidget(page_);
+
+    connect(comboMBA, &QComboBox::currentTextChanged, this, [this]() {
+        if (!periodChosen) applyDefaultPeriod();
+        rebuild();
+    });
     for (QDateEdit *d : {dateFrom, dateTo, dateInventory})
-        if (d) connect(d, &QDateEdit::dateChanged, this, [this]() { rebuild(); });
+        if (d) connect(d, &QDateEdit::dateChanged, this, [this]() { periodChosen = true; rebuild(); });
+    if (btnPeriod) connect(btnPeriod, &QPushButton::clicked, this, &RegulatorFormWidget::usePeriodOfData);
+    connect(comboZoom, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
+        QSettings().setValue("Regulator/zoom", comboZoom->currentText());
+        fitCanvas();
+    });
     connect(spinReportNo, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]() { rebuild(); });
     connect(btnPrev, &QPushButton::clicked, this, [this]() { showPage(page - 1); });
     connect(btnNext, &QPushButton::clicked, this, [this]() { showPage(page + 1); });
@@ -231,18 +247,100 @@ RegulatorFormWidget::RegulatorFormWidget(Form form, bool compact, QWidget *paren
     connect(btnExport, &QPushButton::clicked, this, &RegulatorFormWidget::exportPdf);
 
     refresh();
+    fitCanvas();
+}
+
+void RegulatorFormWidget::fitCanvas() {
+    const double z = comboZoom->currentData().toDouble();
+    const QSizeF ps = Code10::pageSize(kind);
+    const int w = z > 0 ? qRound(ps.width() * z) + 12 : qMax(320, scroll->viewport()->width());
+    canvas->setDisplayWidth(w);
+    // The form area is as high as the form, plus the sideways scroll bar when needed.
+    const int bar = w > scroll->viewport()->width() ? scroll->horizontalScrollBar()->sizeHint().height() : 0;
+    scroll->setFixedHeight(canvas->height() + bar + 2 * scroll->frameWidth());
+}
+
+bool RegulatorFormWidget::eventFilter(QObject *o, QEvent *e) {
+    if (scroll && o == scroll->viewport() && e->type() == QEvent::Resize)
+        fitCanvas();
+    return QWidget::eventFilter(o, e);
+}
+
+void RegulatorFormWidget::showEvent(QShowEvent *e) {
+    QWidget::showEvent(e);
+    // The operator may have changed the ICD, PIL or MBR since: show the latest.
+    if (shownOnce) refresh();
+    shownOnce = true;
+    fitCanvas();
+}
+
+// The period the report opens on: ICR — the month of the latest ICD line of the
+// MBA; MBR — the period of the operator's latest MBR for the MBA, else the
+// calendar year of the latest ICD line.
+void RegulatorFormWidget::applyDefaultPeriod() {
+    if (!dateFrom) return;
+    const Code10::Coverage c = Code10::coverage(comboMBA->currentText().trimmed());
+    const QDate last = c.last.isValid() ? c.last : QDate::currentDate();
+    QDate from, to;
+    if (kind == Form::ICR) {
+        from = QDate(last.year(), last.month(), 1);
+        to = from.addMonths(1).addDays(-1);
+    } else if (c.mbrEntries > 0) {
+        from = c.mbrFrom; to = c.mbrTo;
+    } else {
+        QSettings s;
+        from = QDate::fromString(s.value("MBR/periodFrom").toString(), "yyyy-MM-dd");
+        to = QDate::fromString(s.value("MBR/periodTo").toString(), "yyyy-MM-dd");
+        if (!from.isValid() || !to.isValid() || (c.last.isValid() && (c.last < from || c.last > to))) {
+            from = QDate(last.year(), 1, 1);
+            to = QDate(last.year(), 12, 31);
+        }
+    }
+    for (QDateEdit *d : {dateFrom, dateTo}) d->blockSignals(true);
+    dateFrom->setDate(from);
+    dateTo->setDate(to);
+    for (QDateEdit *d : {dateFrom, dateTo}) d->blockSignals(false);
+}
+
+void RegulatorFormWidget::usePeriodOfData() {
+    if (!dateFrom) return;
+    const Code10::Coverage c = Code10::coverage(comboMBA->currentText().trimmed());
+    if (kind == Form::ICR && c.first.isValid()) {
+        for (QDateEdit *d : {dateFrom, dateTo}) d->blockSignals(true);
+        dateFrom->setDate(QDate(c.first.year(), c.first.month(), 1));
+        dateTo->setDate(QDate(c.last.year(), c.last.month(), 1).addMonths(1).addDays(-1));
+        for (QDateEdit *d : {dateFrom, dateTo}) d->blockSignals(false);
+    } else {
+        applyDefaultPeriod();
+    }
+    periodChosen = false;
+    rebuild();
+}
+
+void RegulatorFormWidget::setPeriod(const QDate &from, const QDate &to) {
+    if (!dateFrom) return;
+    for (QDateEdit *d : {dateFrom, dateTo}) d->blockSignals(true);
+    dateFrom->setDate(from);
+    dateTo->setDate(to);
+    for (QDateEdit *d : {dateFrom, dateTo}) d->blockSignals(false);
+    periodChosen = true;
+    rebuild();
+}
+
+void RegulatorFormWidget::setInventoryDate(const QDate &d) {
+    if (dateInventory) dateInventory->setDate(d);
+}
+
+void RegulatorFormWidget::setMba(const QString &mba) {
+    comboMBA->setCurrentText(mba);
 }
 
 void RegulatorFormWidget::refresh() {
     QSettings s;
     const QString saved = s.value(settingsKey(kind, "mba"), kind == Form::MBR ? s.value("MBR/mba").toString()
                                                                               : QString()).toString();
-    QStringList extra;
-    QSqlQuery q(QSqlDatabase::database());
-    q.exec("SELECT DISTINCT mba FROM batches WHERE COALESCE(mba, '') <> '' ORDER BY mba");
-    while (q.next()) extra << q.value(0).toString();
     comboMBA->blockSignals(true);
-    UiHelpers::fillMbaCombo(comboMBA, QString(), extra);
+    UiHelpers::fillMbaCombo(comboMBA, QString(), Code10::reportMbas());
     // An SSI with assigned MBAs reports on those only.
     const QStringList assigned = Session::instance().isSsi() ? Session::instance().assignedMBAs() : QStringList();
     if (!assigned.isEmpty()) {
@@ -253,6 +351,7 @@ void RegulatorFormWidget::refresh() {
     if (!saved.isEmpty() && comboMBA->findText(saved) >= 0) comboMBA->setCurrentText(saved);
     else if (comboMBA->currentText().isEmpty() && comboMBA->count() > 0) comboMBA->setCurrentIndex(0);
     comboMBA->blockSignals(false);
+    if (!periodChosen) applyDefaultPeriod();
     rebuild();
 }
 
@@ -261,10 +360,6 @@ void RegulatorFormWidget::saveChoices() {
     s.setValue(settingsKey(kind, "mba"), comboMBA->currentText().trimmed());
     s.setValue(settingsKey(kind, "reportNo"), spinReportNo->value());
     if (dateInventory) s.setValue(settingsKey(kind, "date"), dateInventory->date().toString("yyyy-MM-dd"));
-    if (dateFrom) {
-        s.setValue(settingsKey(kind, "from"), dateFrom->date().toString("yyyy-MM-dd"));
-        s.setValue(settingsKey(kind, "to"), dateTo->date().toString("yyyy-MM-dd"));
-    }
 }
 
 void RegulatorFormWidget::rebuild() {
@@ -457,11 +552,10 @@ QWidget *RegulatorFormWidget::buildEditor() {
     linesTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     linesTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     linesTable->setSelectionMode(QAbstractItemView::SingleSelection);
-    linesTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    linesTable->horizontalHeader()->setStretchLastSection(true);
+    UiHelpers::fitColumns(linesTable);
     linesTable->setStyleSheet("QHeaderView::section { background-color: #f0f0f0; font-weight: bold; border: 1px solid #ccc; }"
                               "QTableWidget { border: 1px solid #ccc; }");
-    linesTable->setMinimumHeight(120);
+    linesTable->setMinimumHeight(240);
     v->addWidget(linesTable, 1);
 
     connect(linesTable, &QTableWidget::itemSelectionChanged, this, [this]() {
