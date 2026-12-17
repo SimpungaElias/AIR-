@@ -116,6 +116,13 @@ public:
     bool updateMBREntry(int id, const QMap<QString, QVariant> &data);
     bool deleteMBREntry(int id);
 
+    // ── Regulator's Code 10 reports (ICR, PIR, MBR) ──────────────────────
+    // A State Safeguards Inspector (or Admin) signs a report: the signature
+    // holds the SHA-256 digest of the report's content and is shown only while
+    // the report still has that content.
+    bool signRegulatorReport(const QString &key, const QString &digest, const QString &signatory);
+    bool regulatorSignature(const QString &key, QString *digest, QString *signatory, QString *signedAt);
+
     // ── Backup / Restore (Admin only) ────────────────────────────────────
     bool createBackup(const QString &title, const QString &description);
     bool restoreBackup(int backupId);

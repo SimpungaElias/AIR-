@@ -155,7 +155,7 @@ void NLIWidget::setupInputForm(QVBoxLayout *layout) {
     layout->addLayout(buttons.layout);
     layout->addWidget(UiHelpers::derivedNote(
         "Lines shaded grey are generated automatically from the losses (LN, LD, LA) recorded in the "
-        "Inventory Change Report (2.3); change them there. Enter here only losses not reported in the ICR."));
+        "Inventory Change Document (2.3); change them there. Enter here only losses not reported in the ICD."));
 }
 
 void NLIWidget::setupTable(QVBoxLayout *layout) {
@@ -165,7 +165,7 @@ void NLIWidget::setupTable(QVBoxLayout *layout) {
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table->verticalHeader()->setVisible(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICR
+    table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICD
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setStyleSheet("QHeaderView::section { background-color:#f0f0f0; font-weight:bold;"
         "border:1px solid #ccc; padding:4px; color:#003366; }"
@@ -196,7 +196,7 @@ void NLIWidget::loadData() {
         table->setItem(r,8,new QTableWidgetItem(q.value("p_elem_code").toString()));
         table->setItem(r,9,new QTableWidgetItem(QString::number(q.value("p_weight").toDouble(),'f',3)));
         if (!q.value("source").toString().isEmpty())
-            UiHelpers::shadeDerivedRow(table, r, "Generated from the ICR (2.3): change it there");
+            UiHelpers::shadeDerivedRow(table, r, "Generated from the ICD (2.3): change it there");
     }
     if (reselect >= 0) table->selectRow(reselect);
     else if (editingId > 0) { editingId = 0; UiHelpers::setEditing(buttons, 0); }
@@ -281,8 +281,8 @@ void NLIWidget::deleteEntry() {
     if (row < 0 || editingId <= 0) { QMessageBox::warning(this,"Select Item","Please select a row to delete."); return; }
     int id = table->item(row,0)->data(Qt::UserRole).toInt();
     if (!DatabaseManager::instance().derivedSource("nli_manual", id).isEmpty()) {
-        QMessageBox::information(this, "Generated from the ICR",
-            "This loss is generated from the Inventory Change Report (2.3). Delete or change it there.");
+        QMessageBox::information(this, "Generated from the ICD",
+            "This loss is generated from the Inventory Change Document (2.3). Delete or change it there.");
         return;
     }
     if (QMessageBox::question(this,"Confirm","Delete this nuclear loss entry?",QMessageBox::Yes|QMessageBox::No)==QMessageBox::Yes) {

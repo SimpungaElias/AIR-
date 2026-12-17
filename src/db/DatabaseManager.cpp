@@ -114,6 +114,11 @@ void DatabaseManager::initTables() {
                "weight REAL, unit TEXT, fissile REAL, "
                "isotope TEXT, report_no TEXT, signature TEXT)");
 
+    // Signatures of the regulator's Code 10 reports (State Safeguards Inspector)
+    query.exec("CREATE TABLE IF NOT EXISTS regulator_signatures ("
+               "report_key TEXT PRIMARY KEY, digest TEXT, signed_by TEXT, signatory TEXT, "
+               "signed_at TEXT, signature TEXT)");
+
     // 'source' marks rows generated from the ICR (empty for rows entered by hand).
     for (const char *t : {"manual_ledger", "lii_manual", "nli_manual", "mbr_entries"})
         ensureColumn(t, "source", "TEXT");
@@ -162,6 +167,52 @@ bool DatabaseManager::requireWrite(const QString &module, const QVariantMap &pay
     logAudit("ACCESS DENIED", module, QString("Write outside the account's agreement (%1)").arg(agreement));
     qWarning() << "RBAC:" << session.role() << "may not write" << module;
     return false;
+}
+
+// =========================================================
+// REGULATOR'S REPORTS (Code 10 ICR / PIR / MBR)
+// =========================================================
+
+static QString regulatorRowSignature(const QString &key, const QString &digest, const QString &by,
+                                     const QString &signatory, const QString &at) {
+    const QString raw = QStringList{key, digest, by, signatory, at}.join('|');
+    return QString::fromLatin1(QCryptographicHash::hash(raw.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+bool DatabaseManager::signRegulatorReport(const QString &key, const QString &digest, const QString &signatory) {
+    const Session &session = Session::instance();
+    if (!session.canViewRegulatorReports()) {
+        logAudit("ACCESS DENIED", "Regulator reports", "Signature attempted by an account that is not a State Safeguards Inspector");
+        return false;
+    }
+    const QString at = QDate::currentDate().toString("yyyy-MM-dd");
+    QSqlQuery q(db);
+    q.prepare("INSERT OR REPLACE INTO regulator_signatures (report_key, digest, signed_by, signatory, signed_at, signature) "
+              "VALUES (?, ?, ?, ?, ?, ?)");
+    q.addBindValue(key);
+    q.addBindValue(digest);
+    q.addBindValue(session.username());
+    q.addBindValue(signatory);
+    q.addBindValue(at);
+    q.addBindValue(regulatorRowSignature(key, digest, session.username(), signatory, at));
+    if (!q.exec()) return false;
+    logAudit("SIGN", "Regulator reports", QString("%1 signed by %2 (digest %3)").arg(key, signatory, digest.left(16)));
+    return true;
+}
+
+bool DatabaseManager::regulatorSignature(const QString &key, QString *digest, QString *signatory, QString *signedAt) {
+    QSqlQuery q(db);
+    q.prepare("SELECT digest, signed_by, signatory, signed_at, signature FROM regulator_signatures WHERE report_key = ?");
+    q.addBindValue(key);
+    if (!q.exec() || !q.next()) return false;
+    const QString d = q.value(0).toString(), by = q.value(1).toString(), who = q.value(2).toString(),
+                  at = q.value(3).toString();
+    // A row changed outside AIR is not a signature.
+    if (q.value(4).toString() != regulatorRowSignature(key, d, by, who, at)) return false;
+    if (digest) *digest = d;
+    if (signatory) *signatory = who;
+    if (signedAt) *signedAt = at;
+    return true;
 }
 
 bool DatabaseManager::requireAdmin(const QString &module) {
@@ -613,7 +664,7 @@ QSqlQuery DatabaseManager::getInventoryChanges() {
     query.prepare("SELECT h.id, h.record_date, h.change_type, b.batch_number, h.items_count, "
                   "b.element, b.physical_form, h.increase_u, h.decrease_u, "
                   "COALESCE(h.weight_iso, b.weight_u235) AS weight_u235, h.description, "
-                  "h.mba, h.report_no, COALESCE(NULLIF(h.kmp, ''), b.kmp) AS kmp "
+                  "COALESCE(NULLIF(h.mba, ''), b.mba) AS mba, h.report_no, COALESCE(NULLIF(h.kmp, ''), b.kmp) AS kmp "
                   "FROM history h JOIN batches b ON h.batch_id = b.id "
                   "ORDER BY h.record_date ASC, h.id ASC");
     query.exec();
@@ -717,7 +768,7 @@ void DatabaseManager::syncDerivedFromIcr() {
         const QString src = QString("ICR:%1").arg(l.id);
         keep.insert(src);
         const QString type = ledgerTypeForCode(l.code);
-        const QString ref = l.reportNo.isEmpty() ? l.batch : QString("ICR %1 / %2").arg(l.reportNo, l.batch);
+        const QString ref = l.reportNo.isEmpty() ? l.batch : QString("ICD %1 / %2").arg(l.reportNo, l.batch);
         const QString sig = ledgerSignature(l.date, ref, l.code, type, l.weight(), l.iso, l.items);
         const int existing = findBySource(db, "manual_ledger", src);
         QSqlQuery w(db);

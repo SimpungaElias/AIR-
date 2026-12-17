@@ -60,7 +60,7 @@ void ReceiptWidget::setupUI() {
     mainLayout->setContentsMargins(15, 15, 15, 15);
     mainLayout->setSpacing(12);
 
-    QLabel *title = new QLabel("<h2>2.3 &nbsp;Inventory Change Report (ICR)</h2>");
+    QLabel *title = new QLabel("<h2>2.3 &nbsp;Inventory Change Document (ICD)</h2>");
     title->setStyleSheet("color: #003366;");
     mainLayout->addWidget(title);
 
@@ -242,7 +242,7 @@ void ReceiptWidget::setupInputForm(QVBoxLayout *layout) {
         "Each line recorded here is carried automatically into the General Ledger (2.9), the Physical "
         "Inventory Listing (2.4, one item per batch in stock), the Material Balance Report (2.5, totals for "
         "the MBR period) and, for losses LN / LD / LA, the Nuclear Loss Items (2.6). Enter there only "
-        "what the ICR does not contain, such as positions, burnup or the ending balance."));
+        "what the ICD does not contain, such as positions, burnup or the ending balance."));
 }
 
 void ReceiptWidget::setupTable(QVBoxLayout *layout) {
@@ -349,7 +349,7 @@ void ReceiptWidget::saveChanges() {
     }
     QMap<QString, QVariant> data;
     if (!collectForm(data)) return;
-    if (!ReauthDialog::confirm(this, "Change inventory change (ICR) record"))
+    if (!ReauthDialog::confirm(this, "Change inventory change (ICD) record"))
         return;
     if (DatabaseManager::instance().updateInventoryChange(editingId, data)) {
         reportPropagation(data, "Saved");
@@ -397,7 +397,7 @@ void ReceiptWidget::loadSelected() {
     if (!r["from_mba"].toString().isEmpty()) setComboText(comboMbaFrom, r["from_mba"].toString());
     if (!r["mba"].toString().isEmpty())      setComboText(comboMBA, r["mba"].toString());
     if (r["report_no"].toInt() > 0)          spinReportNo->setValue(r["report_no"].toInt());
-    UiHelpers::setEditing(buttons, id, QString("ICR line %1").arg(table->item(row, 0)->text()));
+    UiHelpers::setEditing(buttons, id, QString("ICD line %1").arg(table->item(row, 0)->text()));
 }
 
 void ReceiptWidget::clearForm() {
@@ -430,7 +430,7 @@ void ReceiptWidget::deleteSelected() {
             "Delete this inventory change?\nThe General Ledger, PIL, MBR and NLI lines generated from it "
             "are updated as well, and the deletion is recorded in the audit trail.",
             QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
-        if (!ReauthDialog::confirm(this, "Delete inventory change (ICR line " + table->item(row, 0)->text() + ")"))
+        if (!ReauthDialog::confirm(this, "Delete inventory change (ICD line " + table->item(row, 0)->text() + ")"))
             return;
         if (DatabaseManager::instance().deleteInventoryChange(id)) {
             clearForm();
@@ -490,7 +490,7 @@ void ReceiptWidget::refreshTable() {
 
 void ReceiptWidget::exportPDF() {
     QString fileName = QFileDialog::getSaveFileName(
-        this, "Save Inventory Change Report", "ICR_Report.pdf", "PDF Files (*.pdf)");
+        this, "Save Inventory Change Document", "ICD_Report.pdf", "PDF Files (*.pdf)");
     if (fileName.isEmpty()) return;
 
     QMap<QString, QString> headerData;
@@ -507,8 +507,8 @@ void ReceiptWidget::exportPDF() {
     QSqlQuery query = DatabaseManager::instance().getInventoryChanges();
 
     if (ReportGenerator::generateICR_PDF(fileName, headerData, query)) {
-        DatabaseManager::instance().logAudit("EXPORT", "ICR", "Inventory Change Report PDF");
-        QMessageBox::information(this, "Success", "Inventory Change Report generated successfully.");
+        DatabaseManager::instance().logAudit("EXPORT", "ICR", "Inventory Change Document PDF");
+        QMessageBox::information(this, "Success", "Inventory Change Document generated successfully.");
     } else {
         QMessageBox::critical(this, "Error", "Failed to generate PDF.");
     }

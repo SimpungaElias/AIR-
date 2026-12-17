@@ -32,27 +32,38 @@ AIR is organised around the three safeguards instruments a State may have in for
 |---|---|
 | 2.1 Facility & MBA/KMP Setup | Registers of facilities and LOFs (with the date design or LOF information is due, and LOF changes within 30 days), material balance areas and key measurement points. These feed every MBA/KMP list in AIR. |
 | 2.2 Design Information (DIQ) | Design information by Subsidiary Arrangements code 3.1.1–3.1.8 (existing facilities within 60 days, DIQ 180 days before construction and before first receipt of material, changes) with the due date, and DIV |
-| 2.3 Inventory Change Report (ICR) | Receipts, shipments, losses and other changes. Increase and decrease codes post to the correct side automatically. Each line is carried into the GL, PIL, MBR and NLI (see below). |
-| 2.4 Physical Inventory Listing (PIL/LII) | Item list for each MBA, including thorium. One item per batch in stock comes from the ICR; positions, material codes and burnup are added here. |
-| 2.5 Material Balance Report (MBR) | Material balance entries with automatic MUF evaluation (book inventory against PE). The ICR totals for the reporting period and MBA are filled in. |
-| 2.6 Nuclear Losses & Special Reports | Nuclear loss items (losses LN / LD / LA come from the ICR), and para. 68 / 97 special reports with the 72-hour check |
+| 2.3 Inventory Change Document (ICD) | The facility's record of receipts, shipments, losses and other changes. Increase and decrease codes post to the correct side automatically. Each line is carried into the GL, PIL, MBR and NLI (see below), and into the regulator's ICR (R.1). |
+| 2.4 Physical Inventory Listing (PIL/LII) | Item list for each MBA, including thorium. One item per batch in stock comes from the ICD; positions, material codes and burnup are added here. |
+| 2.5 Material Balance Report (MBR) | Material balance entries with automatic MUF evaluation (book inventory against PE). The ICD totals for the reporting period and MBA are filled in. |
+| 2.6 Nuclear Losses & Special Reports | Nuclear loss items (losses LN / LD / LA come from the ICD), and para. 68 / 97 special reports with the 72-hour check |
 | 2.7 Shipper/Receiver Differences | Difference, percentage and significance (more than 3σ) |
 | 2.8 International Transfer Notifications | Paras. 92–95: one effective kilogram, counting shipments to or from the same State within three months; exports notified two weeks before preparation for shipping, imports before responsibility passes; recipient confirmation within three months for exports to a nuclear-weapon State |
-| 2.9 General Ledger | Chronological accountancy record with running balance. Every ICR line is posted automatically. |
+| 2.9 General Ledger | Chronological accountancy record with running balance. Every ICD line is posted automatically. |
 | 2.10 IAEA Communications and Responses | Requests for amplification (30 days), designations, visas, inspection notices, book inventory statements and para. 90 statements |
 
-**One entry, every report.** A line entered once in the ICR updates, at the same time:
+**One entry, every report.** A line entered once in the ICD updates, at the same time:
 
-| Report | What the ICR line provides |
+| Report | What the ICD line provides |
 |---|---|
-| General Ledger (2.9) | One ledger line: date, reference (ICR report number / batch), code, transaction type from the code, weights and items |
+| General Ledger (2.9) | One ledger line: date, reference (ICD report number / batch), code, transaction type from the code, weights and items |
 | Physical Inventory Listing (2.4) | One item per batch with a positive balance: KMP, element code, and element, fissile and plutonium weights. The item leaves the list when the batch is used up. |
 | Material Balance Report (2.5) | Totals per change code and element for the reporting period and MBA set on the MBR screen |
 | Nuclear Loss Items (2.6) | One line for each loss (LN, LD, LA), with the U or Pu codes and weights |
+| Regulator's ICR, PIR and MBR (R.1–R.3) | The State's Code 10 reports for the MBA, built from the ICD, PIL and MBR (see below) |
 
-Lines generated this way are shaded grey and can only be changed through the ICR, so the reports never disagree with it. What the ICR does not contain is entered as usual: opening balances, physical inventories (PB, PE), adjustments, item positions, material codes and burnup.
+Lines generated this way are shaded grey and can only be changed through the ICD, so the reports never disagree with it. What the ICD does not contain is entered as usual: opening balances, physical inventories (PB, PE), adjustments, item positions, material codes and burnup.
 
-The CSA screens (ICR, PIL, MBR, NLI, GL) all have the same actions: **Add Record**, **Save Changes** (select a row first: it loads into the form), **Clear Form**, **Export PDF** and **Delete Selected**.
+The CSA screens (ICD, PIL, MBR, NLI, GL) all have the same actions: **Add Record**, **Save Changes** (select a row first: it loads into the form), **Clear Form**, **Export PDF** and **Delete Selected**.
+
+**Facility and regulator.** The facility operator keeps the *documents* — the Inventory Change Document (ICD) and the Physical Inventory Listing (PIL). The State's regulatory body sends the *reports* to the IAEA — the Inventory Change Report (ICR), the Physical Inventory Report (PIR) and the Material Balance Report (MBR). In AIR the regulator's reports are part of the CSA menu and are seen by the State Safeguards Inspector and the Admin:
+
+| Page | Code 10 form | Where the lines come from |
+|---|---|---|
+| R.1 Inventory Change Report (ICR) | FORM R.01.1/c (QCVS) | The ICD lines of the MBA dated in the period: date (YYMMDD), from/to MBA or State, type of change, KMP, batch, items, material description, element, weight and unit, fissile weight (uranium only), isotope code and measurement basis |
+| R.2 Physical Inventory Report (PIR) | FORM R.02/c (QCVS) — Physical Inventory Listing | The PIL items of the MBA: KMP, batch, items, material description, element, weight and unit, fissile weight and isotope code |
+| R.3 Material Balance Report (MBR) | FORM R.03 (QCVS) | The facility's MBR when it is for the same MBA and period; otherwise PB, the changes per code, BA, PE and MF worked out from the ICD and the PIL |
+
+Each form is drawn in the printed layout: header block (country, facility, MBA, period or date, report number, page, signature), card-column numbers, report-type row, column headings and the line-type digit on every line (2 for the ICR, 5 for the PIR, 7 for the MBR). Weights follow Code 10 units: grams for enriched uranium and plutonium, kilograms for natural and depleted uranium and thorium. Nothing is typed into the forms. Choose the MBA, the period (or the inventory date) and the report number; the lines follow the operator's records. **Sign Report** (password required) puts the inspector's name in the signature box. The signature is held against the report's content: if the operator changes a line afterwards, the signature is shown as void until the report is signed again. **Export PDF** writes every page on A4 landscape.
 
 ### 3. Additional Protocol (AP)
 | Page | Article |
@@ -72,7 +83,7 @@ The CSA screens (ICR, PIL, MBR, NLI, GL) all have the same actions: **Add Record
 | 3.13 Declaration Calendar | Every deadline that applies to the State: initial reports (30 days after the month of entry into force), design and LOF information, AP initial and annual (15 May) declarations, quarterly Annex II reports, waste notices, monthly ICRs, the MBR (30 days after the physical inventory), SQP annual updates and export/import reports, special reports (72 hours), transfer notifications and replies to the IAEA. Each is shown as submitted, due soon or overdue. |
 
 ### Shared functions
-- **Home dashboard**, specific to each role: data-integrity status, upcoming declarations and agreement status. Admin, Inspector and CSA Operator see previews of the ledger and the MBR; SQP and AP Operators see an overview of their own registers.
+- **Home dashboard**, specific to each role: data-integrity status, upcoming declarations and agreement status. The State Safeguards Inspector and the Admin see the regulator's ICR, PIR and MBR; the CSA Operator sees the facility's ICD, PIL and MBR; the Inspector sees previews of the ledger and the MBR; SQP and AP Operators see an overview of their own registers.
 - **Material codes** (Code 10), and **PDF / CSV export** of every register and report.
 - **Audit Trail** (Admin only): every sign-in, change, deletion, export and refused action.
 - **Administration**: user management, backup and restore, and System Settings (State, safeguards authority and its contact details for Part 1 of IAEA reports, default facility, agreements in force — CSA, modified SQP or original SQP — and entry-into-force dates).
@@ -85,9 +96,10 @@ The CSA screens (ICR, PIL, MBR, NLI, GL) all have the same actions: **Add Record
 |---|---|
 | **Admin** | Everything: all agreements, users and roles, the Audit Trail, backup/restore, System Settings |
 | **SQP Operator** | Read-write on the SQP pages (1.1–1.9) and SQP deadlines only |
-| **CSA Operator** | Read-write on the CSA pages (2.1–2.10) and CSA deadlines only |
+| **CSA Operator** | The facility operator: read-write on the CSA pages (2.1–2.10) and CSA deadlines only |
 | **AP Operator** | Read-write on the AP pages (3.1–3.12) and AP deadlines only |
 | **Inspector** | Read-only on all agreements; exports reports. No Audit Trail. |
+| **State Safeguards Inspector (SSI)** | The regulatory body: the State's ICR, PIR and MBR (R.1–R.3), built from the facilities' records; signs and exports them. Cannot change operator data. If MBAs are assigned to the account, only those MBAs are offered. No SQP, AP, Audit Trail or Administration. |
 
 An operator does not see the menus, deadlines or Home information of the other agreements. Changes and deletions need the user's password again. Permissions are enforced in the user interface and again in the database layer. A refused write is recorded in the audit trail. Accounts created by earlier versions with the role Operator become CSA Operators.
 

@@ -19,6 +19,7 @@
 #include "views/AuditLogWidget.h"
 #include "views/SystemSettingsWidget.h"
 #include "views/TabbedPage.h"
+#include "views/RegulatorFormWidget.h"
 
 #include "dialogs/AIR_SplashScreen.h"
 #include "dialogs/ChangePasswordDialog.h"
@@ -128,6 +129,11 @@ void MainWindow::buildPages() {
     apPages[12] = calendar;
     connect(calendar, &DeclarationCalendarWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
 
+    // ── Regulator (State Safeguards Inspector): Code 10 reports ────────────
+    regulatorPages[0] = new RegulatorFormWidget(Code10::Form::ICR);
+    regulatorPages[1] = new RegulatorFormWidget(Code10::Form::PIR);
+    regulatorPages[2] = new RegulatorFormWidget(Code10::Form::MBR);
+
     // ── Audit & Administration ─────────────────────────────────────────────
     auditPage = new AuditLogWidget();
     adminWidget = new AdminWidget();
@@ -139,6 +145,7 @@ void MainWindow::buildPages() {
     for (QWidget *p : sqpPages) { addPage(p); connectDataSignals(p); }
     for (QWidget *p : csaPages) { addPage(p); connectDataSignals(p); }
     for (QWidget *p : apPages)  { addPage(p); connectDataSignals(p); }
+    for (QWidget *p : regulatorPages) addPage(p);
     for (QWidget *p : {auditPage, static_cast<QWidget*>(adminWidget), static_cast<QWidget*>(backupWidget), settingsPage})
         addPage(p);
 
@@ -164,15 +171,26 @@ void MainWindow::buildPages() {
     sqpMenu->addSeparator();
     addMenuEntry(sqpMenu, btnSQP, "Declaration Calendar", apPages[12]);
 
-    QMenu *csaMenu = createMenu(btnCSA, "Comprehensive Safeguards Agreement (CSA)");
+    QMenu *csaMenu = createMenu(btnCSA, QString());
+    csaMenuHeading = csaMenu->addAction("Comprehensive Safeguards Agreement (CSA)");
+    csaMenuHeading->setEnabled(false);
+    csaMenu->addSeparator();
     const QStringList csaLabels = {"2.1  Facility & MBA Setup", "2.2  Design Information Questionnaire (DIQ)",
-                                   "2.3  Inventory Change Report (ICR)", "2.4  Physical Inventory Listing (PIL / LII)",
+                                   "2.3  Inventory Change Document (ICD)", "2.4  Physical Inventory Listing (PIL / LII)",
                                    "2.5  Material Balance Report (MBR)", "2.6  Nuclear Losses & Special Reports",
                                    "2.7  Shipper/Receiver Differences", "2.8  International Transfer Notifications",
                                    "2.9  General Ledger (GL)", "2.10  IAEA Communications and Responses"};
-    for (int i = 0; i < 10; ++i) addMenuEntry(csaMenu, btnCSA, csaLabels[i], csaPages[i]);
-    csaMenu->addSeparator();
-    addMenuEntry(csaMenu, btnCSA, "Declaration Calendar", apPages[12]);
+    for (int i = 0; i < 10; ++i) csaFacilityActions << addMenuEntry(csaMenu, btnCSA, csaLabels[i], csaPages[i]);
+    csaFacilityActions << csaMenu->addSeparator();
+    csaFacilityActions << addMenuEntry(csaMenu, btnCSA, "Declaration Calendar", apPages[12]);
+    // The regulator's reports to the IAEA, built from the facility's records.
+    csaRegulatorActions << csaMenu->addSeparator();
+    QAction *regHeading = csaMenu->addAction("State Safeguards Inspector — reports to the IAEA (Code 10)");
+    regHeading->setEnabled(false);
+    csaRegulatorActions << regHeading;   // [1]
+    const QStringList regLabels = {"R.1  Inventory Change Report (ICR)", "R.2  Physical Inventory Report (PIR)",
+                                   "R.3  Material Balance Report (MBR)"};
+    for (int i = 0; i < 3; ++i) csaRegulatorActions << addMenuEntry(csaMenu, btnCSA, regLabels[i], regulatorPages[i]);
 
     QMenu *apMenu = createMenu(btnAP, "Additional Protocol (AP) — Article 2 declarations");
     const QStringList apLabels = {"3.1  Fuel-Cycle R&D — Art. 2.a.(i), 2.b.(i)", "3.2  Site Declarations — Art. 2.a.(iii)",
@@ -232,8 +250,8 @@ QMenu *MainWindow::createMenu(QPushButton *button, const QString &heading) {
     return menu;
 }
 
-void MainWindow::addMenuEntry(QMenu *menu, QPushButton *navButton, const QString &label, QWidget *page) {
-    menu->addAction(label, [this, page, navButton]() { showPage(page, navButton); });
+QAction *MainWindow::addMenuEntry(QMenu *menu, QPushButton *navButton, const QString &label, QWidget *page) {
+    return menu->addAction(label, [this, page, navButton]() { showPage(page, navButton); });
 }
 
 void MainWindow::setActiveNav(QPushButton *target) {
@@ -252,6 +270,7 @@ void MainWindow::showPage(QWidget *page, QPushButton *navButton) {
     else if (page == csaPages[5]) { nliWidget->refreshMBAList(); nliWidget->loadData(); }
     else if (page == csaPages[8]) { glWidget->refreshMBAList(); glWidget->refreshData(); }
     else if (page == apPages[12]) static_cast<DeclarationCalendarWidget*>(page)->refresh();
+    else if (auto *reg = qobject_cast<RegulatorFormWidget*>(page)) reg->refresh();
     stack->setCurrentWidget(page);
     setActiveNav(navButton);
 }
@@ -280,8 +299,25 @@ void MainWindow::setUserRole(const QString &role) {
     }
     if (shown < 3) nav->addStretch();
 
+    // CSA menu: facility pages for Admin, CSA Operator and Inspector; the
+    // regulator's Code 10 reports for Admin and the State Safeguards Inspector.
+    const bool facility = !session.isSsi();
+    const bool regulator = session.canViewRegulatorReports();
+    for (QAction *a : csaFacilityActions) a->setVisible(facility);
+    for (QAction *a : csaRegulatorActions) a->setVisible(regulator);
+    // With the facility pages above, a separator and a heading set the reports apart.
+    csaRegulatorActions[0]->setVisible(regulator && facility);
+    csaRegulatorActions[1]->setVisible(regulator && facility);
+    csaMenuHeading->setText(session.isSsi()
+        ? QStringLiteral("CSA — State Safeguards Inspector (regulatory body)")
+        : QStringLiteral("Comprehensive Safeguards Agreement (CSA)"));
+    btnCSA->setToolTip(session.isSsi()
+        ? QStringLiteral("The State's reports to the IAEA under the CSA: ICR, PIR and MBR")
+        : QStringLiteral("Comprehensive Safeguards Agreement (INFCIRC/153)"));
+
     QString access;
     if (session.isOperator()) access = QString(" (%1 pages only)").arg(session.operatorAgreement());
+    else if (session.isSsi()) access = QStringLiteral(" (regulator's ICR, PIR, MBR)");
     else if (!session.canWrite()) access = QStringLiteral(" (read-only)");
     lblUser->setText(QString("Signed in as <b>%1</b> &nbsp;·&nbsp; %2%3")
                      .arg(session.username().toHtmlEscaped(), role.toHtmlEscaped(), access));

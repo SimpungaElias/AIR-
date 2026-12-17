@@ -36,7 +36,7 @@ SystemSettingsWidget::SystemSettingsWidget(QWidget *parent) : QWidget(parent) {
     txtAuthority = new QLineEdit;
     txtAuthority->setPlaceholderText("State system of accounting for and control (SSAC) / regulatory body");
     txtFacility = new QLineEdit;
-    txtFacility->setPlaceholderText("Pre-filled on ICR, LII, NLI, MBR and GL report headers");
+    txtFacility->setPlaceholderText("Pre-filled on ICD, PIL, NLI, MBR and GL report headers");
     g1->addWidget(new QLabel("State:"), 0, 0);           g1->addWidget(comboState, 0, 1);
     g1->addWidget(new QLabel("Authority (SSAC):"), 1, 0); g1->addWidget(txtAuthority, 1, 1);
     g1->addWidget(new QLabel("Default facility:"), 2, 0); g1->addWidget(txtFacility, 2, 1);
