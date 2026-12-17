@@ -302,16 +302,7 @@ void MBRWidget::setupTable() {
         "QTableWidget { border: 1px solid #003366; gridline-color: #e0e0e0; }"
     );
 
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-    table->setColumnWidth(0, 70);
-    table->setColumnWidth(1, 90);
-    table->setColumnWidth(2, 60);
-    table->setColumnWidth(3, 60);
-    table->setColumnWidth(5, 70);
-    table->setColumnWidth(7, 90);
-    table->setColumnWidth(8, 70);
-    table->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
-    table->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
+    UiHelpers::fitColumns(table);
 
     table->setMinimumHeight(260);
     connect(table, &QTableWidget::itemSelectionChanged, this, &MBRWidget::loadSelected);
@@ -332,6 +323,10 @@ QMap<QString, QVariant> MBRWidget::formData() const {
     data["fissile"]      = spinFissile->value();
     data["isotope"]      = comboIsotopeCode->currentText().left(1);
     data["report_no"]    = QString::number(spinEntryReportNo->value());
+    // The entry belongs to the MBA and reporting period shown in the header.
+    data["mba"]          = comboMBA->currentText().trimmed();
+    data["period_from"]  = dateFrom->date().toString("yyyy-MM-dd");
+    data["period_to"]    = dateTo->date().toString("yyyy-MM-dd");
     return data;
 }
 
@@ -522,7 +517,7 @@ void MBRWidget::setupMufPanel() {
     mufTable->verticalHeader()->setVisible(false);
     mufTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     mufTable->setSelectionMode(QAbstractItemView::NoSelection);
-    mufTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    UiHelpers::fitColumns(mufTable);
     mufTable->setStyleSheet(
         "QHeaderView::section { background-color: #f0f0f0; font-weight: bold;"
         "  border: 1px solid #ccc; padding: 4px; color: #003366; }"

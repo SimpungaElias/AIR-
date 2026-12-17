@@ -162,7 +162,7 @@ void NLIWidget::setupTable(QVBoxLayout *layout) {
     table = new QTableWidget; table->setColumnCount(10);
     table->setHorizontalHeaderLabels({"Line","Batch","Items","Code",
         "U Elem","U Iso","U Wt (g)","U Iso Wt (g)","P Elem","P Wt (g)"});
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    UiHelpers::fitColumns(table);
     table->verticalHeader()->setVisible(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICD

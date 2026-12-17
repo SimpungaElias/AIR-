@@ -17,11 +17,85 @@
 #include <QColor>
 #include <QScrollArea>
 #include <QVBoxLayout>
+#include <QHeaderView>
+#include <QTableView>
+#include <QTimer>
+#include <QEvent>
 #include "Theme.h"
 #include "../db/DatabaseManager.h"
 #include "../core/Session.h"
 
 namespace UiHelpers {
+
+// Sizes the columns of a table to their contents. When the columns are
+// narrower than the table they are widened to fill it; when they are wider,
+// the table scrolls sideways instead of squeezing them. Refits whenever the
+// rows or the size of the table change.
+class ColumnFitter : public QObject {
+public:
+    ColumnFitter(QTableView *t, int maxWidth) : QObject(t), table(t), cap(maxWidth) {
+        table->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        table->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+        table->horizontalHeader()->setStretchLastSection(false);
+        table->horizontalHeader()->setMinimumSectionSize(40);
+        table->viewport()->installEventFilter(this);
+        if (QAbstractItemModel *m = table->model()) {
+            connect(m, &QAbstractItemModel::rowsInserted, this, [this]() { schedule(); });
+            connect(m, &QAbstractItemModel::rowsRemoved, this, [this]() { schedule(); });
+            connect(m, &QAbstractItemModel::modelReset, this, [this]() { schedule(); });
+            connect(m, &QAbstractItemModel::layoutChanged, this, [this]() { schedule(); });
+            connect(m, &QAbstractItemModel::columnsInserted, this, [this]() { schedule(); });
+            connect(m, &QAbstractItemModel::dataChanged, this, [this]() { schedule(); });
+            connect(m, &QAbstractItemModel::headerDataChanged, this, [this]() { schedule(); });
+        }
+        schedule();
+    }
+    void schedule() {
+        if (pending) return;
+        pending = true;
+        QTimer::singleShot(0, this, [this]() { pending = false; fit(); });
+    }
+    void fit() {
+        QHeaderView *h = table->horizontalHeader();
+        if (busy || h->count() == 0) return;
+        busy = true;
+        table->resizeColumnsToContents();
+        QList<int> shown;
+        int total = 0;
+        for (int i = 0; i < h->count(); ++i) {
+            if (h->isSectionHidden(i)) continue;
+            const int w = qBound(48, h->sectionSize(i) + 12, cap);
+            h->resizeSection(i, w);
+            total += w;
+            shown << i;
+        }
+        const int room = table->viewport()->width();
+        if (!shown.isEmpty() && total < room) {
+            // Room to spare: widen every column in proportion.
+            int used = 0;
+            for (int k = 0; k < shown.size(); ++k) {
+                const int i = shown[k];
+                const int w = (k + 1 == shown.size()) ? room - used
+                                                      : int(double(h->sectionSize(i)) * room / total);
+                h->resizeSection(i, w);
+                used += w;
+            }
+        }
+        busy = false;
+    }
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override {
+        if (o == table->viewport() && e->type() == QEvent::Resize) schedule();
+        return QObject::eventFilter(o, e);
+    }
+private:
+    QTableView *table;
+    int cap;
+    bool pending = false, busy = false;
+};
+
+inline void fitColumns(QTableView *t, int maxWidth = 320) { new ColumnFitter(t, maxWidth); }
 
 // Fills an MBA combo with the MBAs of the CSA register (2.1) plus any codes the
 // user saved locally under 'settingsKey', keeping the current text.

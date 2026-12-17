@@ -259,7 +259,7 @@ void ReceiptWidget::setupTable(QVBoxLayout *layout) {
             << "Elem\nCode (P)" << "Elem\nWt (g)";
 
     table->setHorizontalHeaderLabels(headers);
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    UiHelpers::fitColumns(table);
     table->setAlternatingRowColors(true);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);

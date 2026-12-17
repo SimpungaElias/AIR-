@@ -67,6 +67,18 @@ struct Report {
     QString note;           // where the lines came from (shown on screen, not on the form)
 };
 
+// The operator's records of an MBA: the dates of its ICD lines and the period
+// of the operator's latest MBR entry, so a report can open on the data.
+struct Coverage {
+    int icdLines = 0;
+    QDate first, last;      // first and last ICD line
+    int mbrEntries = 0;
+    QDate mbrFrom, mbrTo;   // period of the operator's latest MBR entry
+};
+Coverage coverage(const QString &mba);
+// Every MBA the operator's records name (register first).
+QStringList reportMbas();
+
 // Short name and the title printed on the form.
 QString shortName(Form f);          // "ICR", "PIR", "MBR"
 QString longName(Form f);           // "Inventory Change Report" ...

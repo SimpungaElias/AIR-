@@ -1,5 +1,6 @@
 #include "RecordModuleWidget.h"
 #include "../Theme.h"
+#include "../UiHelpers.h"
 #include "../dialogs/ReauthDialog.h"
 #include <QIntValidator>
 #include <QRegularExpression>
@@ -214,9 +215,7 @@ void RecordModuleWidget::setupUI() {
     table->setWordWrap(false);
     table->setMinimumHeight(260);
     table->setStyleSheet(Theme::TABLE_STYLE);
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-    table->horizontalHeader()->setStretchLastSection(true);
-    table->horizontalHeader()->setMinimumSectionSize(60);
+    UiHelpers::fitColumns(table, 280);
     connect(table, &QTableWidget::itemSelectionChanged, this, &RecordModuleWidget::onSelectionChanged);
     mainLayout->addWidget(table, 1);
 }
@@ -532,9 +531,6 @@ void RecordModuleWidget::loadData() {
             }
         }
     }
-    table->resizeColumnsToContents();
-    for (int c = 0; c < table->columnCount(); ++c)
-        if (table->columnWidth(c) > 260) table->setColumnWidth(c, 260);
 
     lblCount->setText(QString("— %1 record%2").arg(records.size()).arg(records.size() == 1 ? "" : "s"));
     applyFilter(txtSearch->text());

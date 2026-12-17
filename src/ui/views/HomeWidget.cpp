@@ -12,6 +12,7 @@
 #include <QFrame>
 #include <QSettings>
 #include "../Theme.h"
+#include "../UiHelpers.h"
 #include "../../core/Safeguards.h"
 #include "../../core/Session.h"
 #include "../../modules/ModuleSpec.h"
@@ -126,7 +127,7 @@ void HomeWidget::setupUI() {
     tableMBR = new QTableWidget();
     tableMBR->setColumnCount(7); 
     tableMBR->setHorizontalHeaderLabels({"Line", "Entry", "Element", "Weight", "Unit", "Fissile", "Isotope"});
-    tableMBR->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    UiHelpers::fitColumns(tableMBR);
     tableMBR->verticalHeader()->setVisible(false);
     tableMBR->setEditTriggers(QAbstractItemView::NoEditTriggers); 
     tableMBR->setAlternatingRowColors(true);
@@ -139,7 +140,7 @@ void HomeWidget::setupUI() {
 QTableWidget *HomeWidget::makePreviewTable(const QStringList &headers) {
     QTableWidget *t = new QTableWidget(0, headers.size());
     t->setHorizontalHeaderLabels(headers);
-    t->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    UiHelpers::fitColumns(t);
     t->verticalHeader()->setVisible(false);
     t->setEditTriggers(QAbstractItemView::NoEditTriggers);
     t->setSelectionMode(QAbstractItemView::NoSelection);
