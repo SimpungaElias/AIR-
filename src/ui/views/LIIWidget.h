@@ -20,6 +20,8 @@ public:
     explicit LIIWidget(QWidget *parent = nullptr);
     void loadData();
     void refreshMBAList();
+signals:
+    void dataChanged();   // an item was added, changed or deleted
 private slots:
     void addItem();           // Add Record
     void saveChanges();       // Save Changes

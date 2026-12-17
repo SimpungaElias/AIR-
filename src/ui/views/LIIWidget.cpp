@@ -208,6 +208,7 @@ QMap<QString, QVariant> LIIWidget::formData() const {
     data["weight_fissile"] = spinFissile->value();
     data["weight_pu"]      = spinPu->value();
     data["burnup"]         = spinBurnup->value();
+    data["mba"]            = comboMBA->currentText().trimmed();   // the MBA of the listing header
     return data;
 }
 
@@ -217,6 +218,7 @@ void LIIWidget::addItem() {
     if (DatabaseManager::instance().addLIIEntry(formData())) {
         clearForm();
         loadData();
+        emit dataChanged();
     } else QMessageBox::critical(this,"Error","Failed to save entry to database.");
 }
 
@@ -226,6 +228,7 @@ void LIIWidget::saveChanges() {
     if (DatabaseManager::instance().updateLIIEntry(editingId, formData())) {
         clearForm();
         loadData();
+        emit dataChanged();
     } else QMessageBox::critical(this,"Error","Failed to save the changes.");
 }
 
@@ -289,7 +292,7 @@ void LIIWidget::deleteItem() {
     }
     if (QMessageBox::question(this,"Confirm","Delete this inventory item?",QMessageBox::Yes|QMessageBox::No)==QMessageBox::Yes) {
         if (!ReauthDialog::confirm(this, "Delete inventory item " + table->item(row,3)->text())) return;
-        if (DatabaseManager::instance().deleteLIIEntry(id)) { clearForm(); loadData(); }
+        if (DatabaseManager::instance().deleteLIIEntry(id)) { clearForm(); loadData(); emit dataChanged(); }
         else QMessageBox::critical(this,"Error","Failed to delete item from database.");
     }
 }

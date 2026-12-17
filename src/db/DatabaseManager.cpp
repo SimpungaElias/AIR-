@@ -9,6 +9,7 @@
 #include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QDebug>
 #include <QSqlError>
 #include <QSqlRecord>
@@ -114,6 +115,33 @@ void DatabaseManager::initTables() {
                "weight REAL, unit TEXT, fissile REAL, "
                "isotope TEXT, report_no TEXT, signature TEXT)");
 
+    // MBA (and, for the MBR, the reporting period) of each PIL item and MBR
+    // entry, so the regulator's PIR and MBR pick the right lines.
+    ensureColumn("lii_manual", "mba", "TEXT");
+    for (const char *c : {"mba", "period_from", "period_to"}) ensureColumn("mbr_entries", c, "TEXT");
+    // Rows from earlier versions: the batch's MBA, and the MBR header of the time.
+    query.exec("UPDATE lii_manual SET mba = (SELECT b.mba FROM batches b WHERE b.batch_number = lii_manual.batch) "
+               "WHERE COALESCE(mba, '') = '' AND EXISTS (SELECT 1 FROM batches b WHERE b.batch_number = lii_manual.batch)");
+    {
+        QSettings st;
+        QSqlQuery fill(db);
+        fill.prepare("UPDATE mbr_entries SET mba = ?, period_from = ?, period_to = ? "
+                     "WHERE mba IS NULL AND COALESCE(source, '') = ''");
+        fill.addBindValue(st.value("MBR/mba").toString());
+        fill.addBindValue(st.value("MBR/periodFrom").toString());
+        fill.addBindValue(st.value("MBR/periodTo").toString());
+        fill.exec();
+    }
+
+    // Corrections made by the State Safeguards Inspector to the lines of the
+    // regulator's reports. A line from the operator's records is changed
+    // (EDIT) or left out (DELETE) by its source reference; lines the SSI adds
+    // have no source (ADD). base_cells keeps the operator's line as it was
+    // when it was corrected, to tell when the operator changes it later.
+    query.exec("CREATE TABLE IF NOT EXISTS regulator_edits ("
+               "id INTEGER PRIMARY KEY AUTOINCREMENT, report_key TEXT NOT NULL, form TEXT, source_ref TEXT, "
+               "action TEXT NOT NULL, cells TEXT, base_cells TEXT, edited_by TEXT, edited_at TEXT, signature TEXT)");
+
     // Signatures of the regulator's Code 10 reports (State Safeguards Inspector)
     query.exec("CREATE TABLE IF NOT EXISTS regulator_signatures ("
                "report_key TEXT PRIMARY KEY, digest TEXT, signed_by TEXT, signatory TEXT, "
@@ -212,6 +240,105 @@ bool DatabaseManager::regulatorSignature(const QString &key, QString *digest, QS
     if (digest) *digest = d;
     if (signatory) *signatory = who;
     if (signedAt) *signedAt = at;
+    return true;
+}
+
+static QString cellsJson(const QStringList &cells) {
+    return QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(cells)).toJson(QJsonDocument::Compact));
+}
+
+static QStringList cellsFromJson(const QString &json) {
+    QStringList out;
+    for (const QJsonValue &v : QJsonDocument::fromJson(json.toUtf8()).array()) out << v.toString();
+    return out;
+}
+
+static QString regulatorEditSignature(const QString &key, const QString &source, const QString &action,
+                                      const QString &cells, const QString &base, const QString &by, const QString &at) {
+    const QString raw = QStringList{key, source, action, cells, base, by, at}.join('|');
+    return QString::fromLatin1(QCryptographicHash::hash(raw.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+bool DatabaseManager::requireRegulator(const QString &what) {
+    if (Session::instance().canViewRegulatorReports()) return true;
+    logAudit("ACCESS DENIED", "Regulator reports", QString("%1 attempted by an account that is not a State Safeguards Inspector").arg(what));
+    return false;
+}
+
+QList<RegulatorEdit> DatabaseManager::regulatorEdits(const QString &reportKey) {
+    QList<RegulatorEdit> out;
+    QSqlQuery q(db);
+    q.prepare("SELECT id, source_ref, action, cells, base_cells, edited_by, edited_at, signature "
+              "FROM regulator_edits WHERE report_key = ? ORDER BY id");
+    q.addBindValue(reportKey);
+    q.exec();
+    while (q.next()) {
+        RegulatorEdit e;
+        e.id = q.value(0).toInt();
+        e.sourceRef = q.value(1).toString();
+        e.action = q.value(2).toString();
+        e.cells = cellsFromJson(q.value(3).toString());
+        e.baseCells = cellsFromJson(q.value(4).toString());
+        e.editedBy = q.value(5).toString();
+        e.editedAt = q.value(6).toString();
+        e.intact = q.value(7).toString() == regulatorEditSignature(reportKey, e.sourceRef, e.action, q.value(3).toString(),
+                                                                    q.value(4).toString(), e.editedBy, e.editedAt);
+        out << e;
+    }
+    return out;
+}
+
+int DatabaseManager::saveRegulatorEdit(const QString &reportKey, const QString &form, const QString &sourceRef,
+                                       const QString &action, const QStringList &cells, const QStringList &baseCells,
+                                       int editId) {
+    if (!requireRegulator("Changing a report line")) return -1;
+    const QString by = Session::instance().username();
+    const QString at = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss");
+    const QString c = cellsJson(cells), b = cellsJson(baseCells);
+    // One correction per operator line: replace the earlier one.
+    if (editId <= 0 && !sourceRef.isEmpty()) {
+        QSqlQuery f(db);
+        f.prepare("SELECT id FROM regulator_edits WHERE report_key = ? AND source_ref = ?");
+        f.addBindValue(reportKey); f.addBindValue(sourceRef);
+        if (f.exec() && f.next()) editId = f.value(0).toInt();
+    }
+    QSqlQuery q(db);
+    if (editId > 0) {
+        q.prepare("UPDATE regulator_edits SET action = ?, cells = ?, base_cells = ?, edited_by = ?, edited_at = ?, "
+                  "signature = ? WHERE id = ? AND report_key = ?");
+        q.addBindValue(action); q.addBindValue(c); q.addBindValue(b); q.addBindValue(by); q.addBindValue(at);
+        q.addBindValue(regulatorEditSignature(reportKey, sourceRef, action, c, b, by, at));
+        q.addBindValue(editId); q.addBindValue(reportKey);
+        if (!q.exec() || q.numRowsAffected() == 0) return -1;
+    } else {
+        q.prepare("INSERT INTO regulator_edits (report_key, form, source_ref, action, cells, base_cells, edited_by, "
+                  "edited_at, signature) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        q.addBindValue(reportKey); q.addBindValue(form); q.addBindValue(sourceRef); q.addBindValue(action);
+        q.addBindValue(c); q.addBindValue(b); q.addBindValue(by); q.addBindValue(at);
+        q.addBindValue(regulatorEditSignature(reportKey, sourceRef, action, c, b, by, at));
+        if (!q.exec()) return -1;
+        editId = q.lastInsertId().toInt();
+    }
+    const QString what = action == "ADD" ? "Line added" : action == "DELETE" ? "Line left out" : "Line corrected";
+    logAudit(action == "ADD" ? "CREATE" : action == "DELETE" ? "DELETE" : "UPDATE", "Regulator reports",
+             QString("%1: %2%3").arg(reportKey, what, sourceRef.isEmpty() ? QString() : " (" + sourceRef + ")"));
+    return editId;
+}
+
+bool DatabaseManager::removeRegulatorEdit(const QString &reportKey, int editId) {
+    if (!requireRegulator("Removing a report correction")) return false;
+    QSqlQuery q(db);
+    q.prepare("SELECT source_ref, action FROM regulator_edits WHERE id = ? AND report_key = ?");
+    q.addBindValue(editId); q.addBindValue(reportKey);
+    if (!q.exec() || !q.next()) return false;
+    const QString source = q.value(0).toString(), action = q.value(1).toString();
+    QSqlQuery d(db);
+    d.prepare("DELETE FROM regulator_edits WHERE id = ?");
+    d.addBindValue(editId);
+    if (!d.exec()) return false;
+    logAudit(action == "ADD" ? "DELETE" : "UPDATE", "Regulator reports",
+             action == "ADD" ? QString("%1: added line deleted").arg(reportKey)
+                             : QString("%1: operator's line restored (%2)").arg(reportKey, source));
     return true;
 }
 
@@ -815,7 +942,7 @@ void DatabaseManager::syncDerivedFromIcr() {
     deleteStaleDerived(db, "nli_manual", "ICR:", keep);
 
     // ── Physical Inventory Listing: one item per batch in stock ───────────
-    struct Stock { double elem = 0, iso = 0; QString element, kmp; };
+    struct Stock { double elem = 0, iso = 0; QString element, kmp, mba; };
     QMap<QString, Stock> stock;
     for (const IcrLine &l : lines) {
         Stock &s = stock[l.batch];
@@ -824,6 +951,7 @@ void DatabaseManager::syncDerivedFromIcr() {
         s.iso += sign * l.iso;
         if (!l.element.isEmpty()) s.element = l.element;
         if (!l.kmp.isEmpty()) s.kmp = l.kmp;
+        if (!l.mba.isEmpty()) s.mba = l.mba;
     }
     keep.clear();
     for (auto it = stock.cbegin(); it != stock.cend(); ++it) {
@@ -842,15 +970,15 @@ void DatabaseManager::syncDerivedFromIcr() {
         const bool pu = (s.element == "P");
         QSqlQuery w(db);
         if (existing) {
-            w.prepare("UPDATE lii_manual SET kmp = COALESCE(NULLIF(?, ''), kmp), batch = ?, element = ?, "
-                      "weight_elem = ?, weight_fissile = ?, weight_pu = ?, source = ? WHERE id = ?");
-            w.addBindValue(s.kmp); w.addBindValue(it.key()); w.addBindValue(s.element);
+            w.prepare("UPDATE lii_manual SET kmp = COALESCE(NULLIF(?, ''), kmp), mba = COALESCE(NULLIF(?, ''), mba), "
+                      "batch = ?, element = ?, weight_elem = ?, weight_fissile = ?, weight_pu = ?, source = ? WHERE id = ?");
+            w.addBindValue(s.kmp); w.addBindValue(s.mba); w.addBindValue(it.key()); w.addBindValue(s.element);
             w.addBindValue(pu ? 0.0 : s.elem); w.addBindValue(pu ? 0.0 : qMax(0.0, s.iso));
             w.addBindValue(pu ? s.elem : 0.0); w.addBindValue(src); w.addBindValue(existing);
         } else {
-            w.prepare("INSERT INTO lii_manual (kmp, position, batch, desc, element, weight_elem, weight_fissile, "
-                      "weight_pu, burnup, cooling, source) VALUES (?, '', ?, '', ?, ?, ?, ?, 0, 0, ?)");
-            w.addBindValue(s.kmp); w.addBindValue(it.key()); w.addBindValue(s.element);
+            w.prepare("INSERT INTO lii_manual (kmp, mba, position, batch, desc, element, weight_elem, weight_fissile, "
+                      "weight_pu, burnup, cooling, source) VALUES (?, ?, '', ?, '', ?, ?, ?, ?, 0, 0, ?)");
+            w.addBindValue(s.kmp); w.addBindValue(s.mba); w.addBindValue(it.key()); w.addBindValue(s.element);
             w.addBindValue(pu ? 0.0 : s.elem); w.addBindValue(pu ? 0.0 : qMax(0.0, s.iso));
             w.addBindValue(pu ? s.elem : 0.0); w.addBindValue(src);
         }
@@ -1037,8 +1165,9 @@ QSqlQuery DatabaseManager::getLIIData(const QString &mba, const QString &date) {
 bool DatabaseManager::addLIIEntry(const QMap<QString, QVariant> &data) {
     if (!requireWrite("LII")) return false;
     QSqlQuery query(db);
-    query.prepare("INSERT INTO lii_manual (kmp, position, batch, desc, element, weight_elem, weight_fissile, weight_pu, burnup, cooling, source) "
-                  "VALUES (:k, :p, :b, :d, :e, :we, :wf, :wp, :bu, :co, '')");
+    query.prepare("INSERT INTO lii_manual (kmp, position, batch, desc, element, weight_elem, weight_fissile, weight_pu, burnup, cooling, source, mba) "
+                  "VALUES (:k, :p, :b, :d, :e, :we, :wf, :wp, :bu, :co, '', :m)");
+    query.bindValue(":m", data.value("mba").toString().trimmed());
     query.bindValue(":k", data["kmp"]);
     query.bindValue(":p", data["position"]);
     query.bindValue(":b", data["batch"]);
@@ -1065,11 +1194,13 @@ bool DatabaseManager::updateLIIEntry(int id, const QMap<QString, QVariant> &data
         q.addBindValue(data["burnup"]); q.addBindValue(data.value("cooling", 0.0)); q.addBindValue(id);
     } else {
         q.prepare("UPDATE lii_manual SET kmp = ?, position = ?, batch = ?, desc = ?, element = ?, weight_elem = ?, "
-                  "weight_fissile = ?, weight_pu = ?, burnup = ?, cooling = ? WHERE id = ?");
+                  "weight_fissile = ?, weight_pu = ?, burnup = ?, cooling = ?, "
+                  "mba = COALESCE(NULLIF(?, ''), mba) WHERE id = ?");
         q.addBindValue(data["kmp"]); q.addBindValue(data["position"]); q.addBindValue(data["batch"]);
         q.addBindValue(data["desc"]); q.addBindValue(data.value("element", "E")); q.addBindValue(data["weight_elem"]);
         q.addBindValue(data["weight_fissile"]); q.addBindValue(data["weight_pu"]); q.addBindValue(data["burnup"]);
-        q.addBindValue(data.value("cooling", 0.0)); q.addBindValue(id);
+        q.addBindValue(data.value("cooling", 0.0)); q.addBindValue(data.value("mba").toString().trimmed());
+        q.addBindValue(id);
     }
     if (!q.exec()) return false;
     logAudit("UPDATE", "LII", QString("Inventory item #%1").arg(id));
@@ -1172,8 +1303,16 @@ static QString mbrSig(const QMap<QString, QVariant> &data) {
 bool DatabaseManager::addMBREntry(const QMap<QString, QVariant> &data) {
     if (!requireWrite("MBR")) return false;
     QSqlQuery query(db);
-    query.prepare("INSERT INTO mbr_entries (continuation, entry_name, element, weight, unit, fissile, isotope, report_no, signature, source) "
-                  "VALUES (:cont, :name, :elem, :wt, :unit, :fis, :iso, :rep, :sig, '')");
+    query.prepare("INSERT INTO mbr_entries (continuation, entry_name, element, weight, unit, fissile, isotope, report_no, signature, source, "
+                  "mba, period_from, period_to) "
+                  "VALUES (:cont, :name, :elem, :wt, :unit, :fis, :iso, :rep, :sig, '', :mba, :pf, :pt)");
+    {
+        // The entry belongs to the MBA and period of the MBR header.
+        QSettings st;
+        query.bindValue(":mba", data.value("mba", st.value("MBR/mba")).toString().trimmed());
+        query.bindValue(":pf", data.value("period_from", st.value("MBR/periodFrom")).toString());
+        query.bindValue(":pt", data.value("period_to", st.value("MBR/periodTo")).toString());
+    }
     query.bindValue(":cont", data["continuation"]);
     query.bindValue(":name", data["entry_name"]);
     query.bindValue(":elem", data["element"]);
@@ -1194,10 +1333,16 @@ bool DatabaseManager::updateMBREntry(int id, const QMap<QString, QVariant> &data
     if (refuseDerived("mbr_entries", id, "MBR")) return false;
     QSqlQuery q(db);
     q.prepare("UPDATE mbr_entries SET continuation = ?, entry_name = ?, element = ?, weight = ?, unit = ?, "
-              "fissile = ?, isotope = ?, report_no = ?, signature = ? WHERE id = ?");
+              "fissile = ?, isotope = ?, report_no = ?, signature = ?, mba = ?, period_from = ?, period_to = ? WHERE id = ?");
     q.addBindValue(data["continuation"]); q.addBindValue(data["entry_name"]); q.addBindValue(data["element"]);
     q.addBindValue(data["weight"]); q.addBindValue(data["unit"]); q.addBindValue(data["fissile"]);
     q.addBindValue(data["isotope"]); q.addBindValue(data["report_no"]); q.addBindValue(mbrSig(data));
+    {
+        QSettings st;
+        q.addBindValue(data.value("mba", st.value("MBR/mba")).toString().trimmed());
+        q.addBindValue(data.value("period_from", st.value("MBR/periodFrom")).toString());
+        q.addBindValue(data.value("period_to", st.value("MBR/periodTo")).toString());
+    }
     q.addBindValue(id);
     if (!q.exec()) return false;
     logAudit("UPDATE", "MBR", QString("MBR entry #%1").arg(id));

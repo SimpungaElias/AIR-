@@ -26,6 +26,17 @@ struct SafeguardsRecord {
     bool intact = true;
 };
 
+// A correction by the State Safeguards Inspector to a line of a regulator's report.
+struct RegulatorEdit {
+    int id = 0;
+    QString sourceRef;      // operator record the line comes from; empty for an added line
+    QString action;         // EDIT, DELETE or ADD
+    QStringList cells;      // the corrected line (EDIT, ADD)
+    QStringList baseCells;  // the operator's line when it was corrected (EDIT, DELETE)
+    QString editedBy, editedAt;
+    bool intact = true;     // signature verified
+};
+
 struct AuditEntry {
     int id = 0;
     QString timestamp;
@@ -122,6 +133,13 @@ public:
     // the report still has that content.
     bool signRegulatorReport(const QString &key, const QString &digest, const QString &signatory);
     bool regulatorSignature(const QString &key, QString *digest, QString *signatory, QString *signedAt);
+    // Corrections to the lines of a regulator's report (SSI or Admin only).
+    // saveRegulatorEdit returns the id of the correction, or -1.
+    QList<RegulatorEdit> regulatorEdits(const QString &reportKey);
+    int saveRegulatorEdit(const QString &reportKey, const QString &form, const QString &sourceRef,
+                          const QString &action, const QStringList &cells, const QStringList &baseCells,
+                          int editId = 0);
+    bool removeRegulatorEdit(const QString &reportKey, int editId);
 
     // ── Backup / Restore (Admin only) ────────────────────────────────────
     bool createBackup(const QString &title, const QString &description);
@@ -144,6 +162,7 @@ private:
     bool refuseDerived(const QString &table, int id, const QString &module);
     int  findOrCreateBatch(const QMap<QString, QVariant> &data, bool decrease);
     bool requireAdmin(const QString &module);
+    bool requireRegulator(const QString &what);
     static QString recordSignature(const SafeguardsRecord &r, const QString &payloadJson);
     static QString auditHash(const QString &prev, const QString &ts, const QString &user,
                              const QString &role, const QString &action, const QString &module,

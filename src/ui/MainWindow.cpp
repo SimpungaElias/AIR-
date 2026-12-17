@@ -158,6 +158,15 @@ void MainWindow::buildPages() {
         mbrWidget->loadData();
     });
     connect(glWidget, &GeneralLedgerWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
+    // What the operator records in the ICD, PIL/LII and MBR is carried into the
+    // regulator's ICR, PIR and MBR at once.
+    auto refreshRegulator = [this]() {
+        for (QWidget *p : regulatorPages) static_cast<RegulatorFormWidget*>(p)->refresh();
+    };
+    connect(receiptWidget, &ReceiptWidget::dataChanged, this, refreshRegulator);
+    connect(liiWidget, &LIIWidget::dataChanged, this, refreshRegulator);
+    connect(liiWidget, &LIIWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
+    connect(mbrWidget, &MBRWidget::dataChanged, this, refreshRegulator);
     connect(mbrWidget, &MBRWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
 
     // ── Menus ──────────────────────────────────────────────────────────────
