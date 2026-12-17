@@ -14,6 +14,11 @@
 //   CSA Operator  — read-write on the Comprehensive Safeguards Agreement pages only.
 //   AP Operator   — read-write on the Additional Protocol pages only.
 //   Inspector     — read-only on every agreement; exports reports.
+//   State Safeguards Inspector (SSI) — the regulatory body's inspector: sees
+//                   only the State's reports to the IAEA under the CSA (ICR,
+//                   PIR and MBR in Code 10 format), generated automatically
+//                   from the operators' records; may sign and export them,
+//                   but never changes operator data.
 //
 // An operator does not see the menus, records or deadlines of the other
 // agreements. The audit trail is visible to Admin only.
@@ -52,8 +57,9 @@ namespace Roles {
     inline const QString CsaOperator = QStringLiteral("CSA Operator");
     inline const QString ApOperator  = QStringLiteral("AP Operator");
     inline const QString Inspector   = QStringLiteral("Inspector");
+    inline const QString Ssi         = QStringLiteral("State Safeguards Inspector");
 
-    inline QStringList all() { return {Admin, SqpOperator, CsaOperator, ApOperator, Inspector}; }
+    inline QStringList all() { return {Admin, SqpOperator, CsaOperator, ApOperator, Inspector, Ssi}; }
 
     // Maps stored role names to the current ones. Legacy names: Administrator →
     // Admin; Operator / Read-Write → CSA Operator (the accountancy role);
@@ -63,6 +69,7 @@ namespace Roles {
         if (r == "admin" || r == "administrator")   return Admin;
         if (r == "sqp operator")                    return SqpOperator;
         if (r == "ap operator")                     return ApOperator;
+        if (r == "state safeguards inspector" || r == "ssi") return Ssi;
         if (r == "csa operator" || r == "operator" || r == "read-write" || r == "readwrite")
             return CsaOperator;
         return Inspector;
@@ -81,6 +88,8 @@ namespace Roles {
         if (role == SqpOperator) return QStringLiteral("Read-write on the Small Quantities Protocol (SQP) pages only");
         if (role == CsaOperator) return QStringLiteral("Read-write on the Comprehensive Safeguards Agreement (CSA) pages only");
         if (role == ApOperator)  return QStringLiteral("Read-write on the Additional Protocol (AP) pages only");
+        if (role == Ssi)         return QStringLiteral("Regulatory body: the State's ICR, PIR and MBR (Code 10 forms) built from "
+                                                       "the operators' records; sign and export, no changes to operator data");
         return QStringLiteral("Read-only on all agreements; can export reports");
     }
 }
@@ -101,6 +110,9 @@ public:
     bool isAdmin() const     { return m_role == Roles::Admin; }
     bool isInspector() const { return m_role == Roles::Inspector; }
     bool isOperator() const  { return !Roles::agreementOf(m_role).isEmpty(); }
+    bool isSsi() const       { return m_role == Roles::Ssi; }
+    // The regulator's Code 10 reports (ICR, PIR, MBR): Admin and SSI.
+    bool canViewRegulatorReports() const { return isAdmin() || isSsi(); }
     // The agreement of an operator; empty for Admin and Inspector.
     QString operatorAgreement() const { return Roles::agreementOf(m_role); }
 
@@ -113,6 +125,7 @@ public:
     // Whether the user may see / change the pages and records of an agreement.
     // An empty agreement means data shared by all agreements.
     bool canView(const QString &agreement) const {
+        if (isSsi()) return agreement.isEmpty() || agreement == Agreements::CSA;
         if (!isOperator() || agreement.isEmpty()) return isActive();
         return agreement == operatorAgreement();
     }

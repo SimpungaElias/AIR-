@@ -179,11 +179,11 @@ void MBRWidget::setupHeader() {
     mbaLay->addWidget(btnSaveMBA);
     grid->addLayout(mbaLay, 2, 1, 1, 3);
 
-    QLabel *periodNote = new QLabel("The ICR totals below follow this period and MBA.");
+    QLabel *periodNote = new QLabel("The ICD totals below follow this period and MBA.");
     periodNote->setStyleSheet("color: #555; font-size: 9pt; font-weight: normal;");
     grid->addWidget(periodNote, 2, 4, 1, 2);
 
-    // The MBR period and MBA select the ICR lines totalled in the report.
+    // The MBR period and MBA select the ICD lines totalled in the report.
     connect(dateFrom, &QDateEdit::dateChanged, this, &MBRWidget::periodChanged);
     connect(dateTo, &QDateEdit::dateChanged, this, &MBRWidget::periodChanged);
     connect(spinReportNo, QOverload<int>::of(&QSpinBox::valueChanged), this, &MBRWidget::periodChanged);
@@ -276,9 +276,9 @@ void MBRWidget::setupInputForm() {
     connect(buttons.remove, &QPushButton::clicked, this, &MBRWidget::deleteEntry);
     static_cast<QVBoxLayout*>(contentWidget->layout())->addLayout(buttons.layout);
     contentWidget->layout()->addWidget(UiHelpers::derivedNote(
-        "Lines shaded grey are the totals of the Inventory Change Report (2.3) for the reporting period and "
+        "Lines shaded grey are the totals of the Inventory Change Document (2.3) for the reporting period and "
         "MBA above, per change code and element; they update themselves. Enter here the physical inventories "
-        "(PB, PE), adjustments (BA) and anything the ICR does not contain."));
+        "(PB, PE), adjustments (BA) and anything the ICD does not contain."));
 }
 
 void MBRWidget::setupTable() {
@@ -293,7 +293,7 @@ void MBRWidget::setupTable() {
     });
 
     table->verticalHeader()->setVisible(false);
-    table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICR
+    table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICD
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setStyleSheet(
@@ -420,9 +420,9 @@ void MBRWidget::deleteEntry() {
 
     int id = table->item(row, 0)->data(Qt::UserRole).toInt();
     if (!DatabaseManager::instance().derivedSource("mbr_entries", id).isEmpty()) {
-        QMessageBox::information(this, "Generated from the ICR",
-            "This line is the total of the Inventory Change Report (2.3) for the reporting period. "
-            "Change the ICR lines, or the period and MBA above.");
+        QMessageBox::information(this, "Generated from the ICD",
+            "This line is the total of the Inventory Change Document (2.3) for the reporting period. "
+            "Change the ICD lines, or the period and MBA above.");
         return;
     }
     if (QMessageBox::question(this, "Confirm", "Delete this entry?") == QMessageBox::Yes) {
@@ -465,7 +465,7 @@ void MBRWidget::loadData() {
         table->setItem(r, 7, new QTableWidgetItem(q.value("isotope").toString()));
         table->setItem(r, 8, new QTableWidgetItem(q.value("report_no").toString()));
         if (!q.value("source").toString().isEmpty())
-            UiHelpers::shadeDerivedRow(table, r, "Total of the ICR (2.3) for the reporting period");
+            UiHelpers::shadeDerivedRow(table, r, "Total of the ICD (2.3) for the reporting period");
     }
     if (reselect >= 0) table->selectRow(reselect);
     else if (editingId > 0) { editingId = 0; UiHelpers::setEditing(buttons, 0); }

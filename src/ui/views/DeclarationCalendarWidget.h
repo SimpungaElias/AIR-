@@ -7,7 +7,7 @@
 #include <QLabel>
 #include "../../core/Safeguards.h"
 
-// AP 3.11 — reporting deadlines for the selected year (Additional Protocol,
+// AP 3.13 — reporting deadlines for the selected year (Additional Protocol,
 // plus the SQP or CSA reports that apply), with submission tracking.
 class DeclarationCalendarWidget : public QWidget {
     Q_OBJECT

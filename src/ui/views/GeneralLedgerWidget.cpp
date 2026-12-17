@@ -239,8 +239,8 @@ void GeneralLedgerWidget::setupInputForm(QVBoxLayout *layout) {
     connect(buttons.remove, &QPushButton::clicked, this, &GeneralLedgerWidget::deleteEntry);
     layout->addLayout(buttons.layout);
     layout->addWidget(UiHelpers::derivedNote(
-        "Lines shaded grey are posted automatically from the Inventory Change Report (2.3); change them "
-        "there. Enter here only what the ICR does not contain, such as the opening balance (PIL)."));
+        "Lines shaded grey are posted automatically from the Inventory Change Document (2.3); change them "
+        "there. Enter here only what the ICD does not contain, such as the opening balance (PIL)."));
 }
 
 void GeneralLedgerWidget::setupComplexTable(QVBoxLayout *layout) {
@@ -248,7 +248,7 @@ void GeneralLedgerWidget::setupComplexTable(QVBoxLayout *layout) {
     table->setColumnCount(16);
     table->verticalHeader()->setVisible(false);
     table->horizontalHeader()->setVisible(false);
-    table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICR
+    table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICD
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setStyleSheet(
@@ -405,8 +405,8 @@ void GeneralLedgerWidget::deleteEntry() {
     int id = item->data(Qt::UserRole).toInt();
     if (id == 0) return;
     if (!DatabaseManager::instance().derivedSource("manual_ledger", id).isEmpty()) {
-        QMessageBox::information(this, "Posted from the ICR",
-            "This line is posted from the Inventory Change Report (2.3). Delete or change it there.");
+        QMessageBox::information(this, "Posted from the ICD",
+            "This line is posted from the Inventory Change Document (2.3). Delete or change it there.");
         return;
     }
 
@@ -490,7 +490,7 @@ void GeneralLedgerWidget::refreshData() {
                 QTableWidgetItem *it = table->item(r, c);
                 if (!it) { it = new QTableWidgetItem; table->setItem(r, c, it); }
                 it->setBackground(QColor("#ecf0f1"));
-                it->setToolTip("Posted from the ICR (2.3): change it there");
+                it->setToolTip("Posted from the ICD (2.3): change it there");
             }
     }
     if (reselect >= 0) table->selectRow(reselect);

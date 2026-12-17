@@ -1,13 +1,20 @@
 #include "ModuleSpec.h"
+#include "../db/DatabaseManager.h"
 #include <QDate>
 #include <QMap>
+#include <QRegularExpression>
+#include <QSettings>
 #include <QtMath>
 
 // =============================================================================
 // Catalogue of the register-type operations behind the SQP, CSA and AP menus.
 // Legal references: INFCIRC/153 (Corr.) — Comprehensive Safeguards Agreement;
 // GOV/INF/276/Mod.1 — modified Small Quantities Protocol; INFCIRC/540 (Corr.)
-// — Model Additional Protocol.
+// — Model Additional Protocol; Model Subsidiary Arrangements (General Part).
+// Formats and time limits follow IAEA Services Series 21 (Guidance for States
+// Implementing Comprehensive Safeguards Agreements and Additional Protocols)
+// and Services Series 22 (Safeguards Implementation Practices Guide for States
+// with Small Quantities Protocols).
 // =============================================================================
 
 namespace {
@@ -20,6 +27,8 @@ FieldSpec F(const QString &key, const QString &label, FieldType type = FieldType
     f.inTable = inTable; f.options = options; f.placeholder = placeholder; f.decimals = decimals;
     return f;
 }
+
+FieldSpec T(FieldSpec f, const QString &tooltip) { f.tooltip = tooltip; return f; }
 
 QDate dateOf(const QVariantMap &p, const QString &key) {
     return QDate::fromString(p.value(key).toString(), "yyyy-MM-dd");
@@ -37,7 +46,139 @@ QString fmt(double v, int decimals = 3) {
     return QString::number(v, 'f', decimals);
 }
 
+QString str(const QVariantMap &p, const QString &key) {
+    return p.value(key).toString().trimmed();
+}
+
+QString iso(const QDate &d) { return d.isValid() ? d.toString("yyyy-MM-dd") : QString("—"); }
+
+bool overdue(const QDate &due) { return due.isValid() && QDate::currentDate() > due; }
+
 const QStringList kStatusDeclaration = {"Draft", "Declared", "Updated", "Withdrawn"};
+const QStringList kWeightUnits = {"kg", "g"};
+
+// Fills the element weight from a compound weight when only the compound is
+// known (SVS-22 §5.4: report the weight of the element, not the compound).
+void completeElementWeight(QVariantMap &p, const QString &weightKey, const QString &compoundKey,
+                           const QString &compoundWeightKey) {
+    const double cw = num(p, compoundWeightKey);
+    const double f = ModuleCatalog::compoundFactor(str(p, compoundKey));
+    if (cw > 0 && f > 0 && num(p, weightKey) <= 0)
+        p.insert(weightKey, qRound64(cw * f * 1000.0) / 1000.0);
+}
+
+// The element named by a compound ("U", "Th", "Pu") must agree with the element code.
+QString compoundElementMismatch(const QVariantMap &p, const QString &compoundKey) {
+    const QString c = str(p, compoundKey);
+    if (c.isEmpty()) return QString();
+    const QString e = elementCode(p);
+    const bool th = c.contains("% Th"), pu = c.contains("% Pu"), u = c.contains("% U");
+    if ((th && e != "T") || (pu && e != "P") || (u && !QString("NEDU").contains(e)))
+        return QString("The compound '%1' does not contain the element selected (%2).").arg(c, str(p, "element"));
+    return QString();
+}
+
+// INFCIRC/153 para. 37 quantity limit test for one quantity (used for AP 2.a.(vii)(b)).
+bool exceedsPara37(const QString &code, double kg, double enrichmentPercent) {
+    const double e = enrichmentPercent / 100.0;
+    if (code == "P") return kg > 1.0;
+    if (code == "E") {
+        const double ef = e > 0 ? e : 1.0;
+        return (ef >= 0.2 ? kg * ef : kg * 5.0 * ef * ef) > 1.0;
+    }
+    if (code == "T") return kg > 20000.0;
+    if (code == "D" && e > 0 && e <= 0.5) return kg > 20000.0;
+    return kg > 10000.0;   // natural U, depleted U above 0.5%
+}
+
+QString sqpAnnualDueText(int year) {
+    QSettings s;
+    QDate d = QDate::fromString(QString("%1-%2").arg(year).arg(s.value("Org/sqpAnnualDue", "01-31").toString()),
+                                "yyyy-MM-dd");
+    if (!d.isValid()) d = QDate(year, 1, 31);
+    return d.toString("yyyy-MM-dd");
+}
+
+// ── IAEA communications (SVS-22 Tables 3 and 4; SVS-21 §8, §11) ─────────────
+struct CommType { QString label; int days; bool asap; bool noResponse; };
+
+QList<CommType> commTypes(const QString &agreement) {
+    if (agreement == "AP") return {
+        {"Art. 2.c letter — amplification or clarification of a declaration", -1, true, false},
+        {"Art. 4.d letter — question or inconsistency to clarify", -1, true, false},
+        {"Complementary access notice — Art. 4.b.(i), at least 24 hours", 1, false, false},
+        {"Complementary access notice — Art. 4.b.(ii), at least 2 hours", 0, false, false},
+        {"Art. 2.a.(v) request — production of an individual mine or plant (60 days)", 60, false, false},
+        {"Art. 2.a.(ix)(b) request — confirm an Annex II import (60 days)", 60, false, false},
+        {"Art. 2.f request — activities functionally related to a site", -1, true, false},
+        {"Art. 12 — multiple-entry visa for inspectors (30 days)", 30, false, false},
+        {"Art. 11 — inspector designation (objection within 90 days)", 90, false, false},
+        {"Reminder letter — overdue AP declaration", -1, true, false},
+        {"Art. 10.a/10.b/10.c letter — results and conclusions", -1, false, true},
+        {"Other — enter the due date", -1, false, false},
+    };
+    return {
+        {"Request for amplification or clarification of a report (30 days)", 30, false, false},
+        {"Amplification or clarification of a special report (immediately)", 0, false, false},
+        {"Proposal to designate inspectors (accept within 30 days)", 30, false, false},
+        {"Visa request for designated inspectors", -1, true, false},
+        {"Reminder letter — overdue report or obligation", -1, true, false},
+        {"Request for action (correct a report, receive equipment, nominate a trainee)", -1, true, false},
+        {"Notification of an export or import reported by the other State", -1, true, false},
+        {"Book inventory statement (respond only if it differs)", -1, true, false},
+        {"Notification of an inspection (acknowledge and arrange access)", -1, true, false},
+        {"Para. 90(a) statement — results of an inspection", -1, false, true},
+        {"Para. 90(b) statement — conclusions drawn by the IAEA", -1, false, true},
+        {"Other — enter the due date", -1, false, false},
+    };
+}
+
+ModuleSpec correspondenceSpec(const QString &key, const QString &agreement, const QString &code) {
+    ModuleSpec s;
+    s.key = key; s.agreement = agreement; s.code = code;
+    s.title = "IAEA Communications and Responses";
+    s.legalRef = agreement == "AP"
+        ? "INFCIRC/540 Arts. 2.c, 4, 10–12; IAEA Services Series 21 §9–11"
+        : "INFCIRC/153 paras. 69, 85, 90; SA Codes 3.4.3, 3.5.3; IAEA Services Series 22 Tables 3–4";
+    s.description = "Letters and requests received from the IAEA, the response each one needs and when. "
+                    "Items the agreement asks to be answered \"as soon as possible\" are flagged after 14 days.";
+    QStringList types;
+    for (const CommType &t : commTypes(agreement)) types << t.label;
+    s.fields = {
+        F("received", "Received on", FieldType::Date, true),
+        F("type", "Communication", FieldType::EditableChoice, true, true, types),
+        F("iaea_ref", "IAEA reference", FieldType::Text),
+        F("subject", "Subject / location concerned", FieldType::Text, true),
+        T(F("due", "Due date (if stated)", FieldType::Date, false, false),
+          "Leave empty to use the time limit of the communication type."),
+        F("responded", "Responded on", FieldType::Date),
+        F("our_ref", "Our reference", FieldType::Text),
+        F("status", "Status", FieldType::Choice, true, true, {"Open", "Responded", "No response required", "Closed"}),
+        F("notes", "Action taken / remarks", FieldType::MultiLine, false, false),
+    };
+    s.computed = {
+        {"Response due", [](const QVariantMap &p) {
+             QString note;
+             const QDate d = ModuleCatalog::responseDue(p, &note);
+             return d.isValid() ? d.toString("yyyy-MM-dd") : note; },
+         [](const QVariantMap &p) {
+             if (!str(p, "responded").isEmpty() || str(p, "status") != "Open") return false;
+             QString note;
+             const QDate d = ModuleCatalog::responseDue(p, &note);
+             if (d.isValid()) return overdue(d);
+             const QDate r = dateOf(p, "received");
+             return note.startsWith("As soon") && r.isValid() && r.daysTo(QDate::currentDate()) > 14; }},
+    };
+    s.check = [](const QVariantMap &p) {
+        QStringList w;
+        if (str(p, "status") == "Responded" && str(p, "responded").isEmpty())
+            w << "Status is 'Responded' but no response date is entered.";
+        if (str(p, "type").startsWith("Other") && str(p, "due").isEmpty())
+            w << "Enter the due date stated in the IAEA communication.";
+        return w;
+    };
+    return s;
+}
 
 } // namespace
 
@@ -63,6 +204,58 @@ QStringList fuelCycleActivities() {
             "Other fuel-cycle related"};
 }
 
+QStringList compoundOptions() {
+    // Element fractions from the molar masses (SVS-22 Fig. 5 and App. 2).
+    return {"Metal (100% U)", "UO2 (88.1% U)", "U3O8 (84.8% U)", "UO3 (83.2% U)", "UO4 (78.8% U)",
+            "ADU (NH4)2U2O7 (76.3% U)", "UF4 (75.8% U)", "UF6 (67.6% U)",
+            "Uranyl nitrate UO2(NO3)2 (60.4% U)", "Uranyl nitrate hexahydrate (47.4% U)",
+            "Uranyl acetate dihydrate (56.1% U)",
+            "Thorium metal (100% Th)", "ThO2 (87.9% Th)", "Thorium nitrate Th(NO3)4 (48.3% Th)",
+            "Thorium nitrate pentahydrate (40.7% Th)",
+            "Plutonium metal (100% Pu)", "PuO2 (88.2% Pu)"};
+}
+
+double compoundFactor(const QString &compound) {
+    static const QRegularExpression re("\\(([0-9]+(?:\\.[0-9]+)?)\\s*%");
+    const QRegularExpressionMatch m = re.match(compound);
+    if (!m.hasMatch()) return 0.0;
+    const double pct = m.captured(1).toDouble();
+    return (pct > 0 && pct <= 100) ? pct / 100.0 : 0.0;
+}
+
+double gramsOf(const QVariantMap &p, const QString &weightKey, const QString &unitKey) {
+    const double w = p.value(weightKey).toDouble();
+    return p.value(unitKey).toString().trimmed().compare("kg", Qt::CaseInsensitive) == 0 ? w * 1000.0 : w;
+}
+
+bool isNuclearWeaponState(const QString &country) {
+    const QString c = country.left(2).toUpper();
+    return c == "US" || c == "RU" || c == "GB" || c == "FR" || c == "CN";
+}
+
+QDate responseDue(const QVariantMap &p, QString *note) {
+    const QDate explicitDue = dateOf(p, "due");
+    if (explicitDue.isValid()) return explicitDue;
+    const QDate received = dateOf(p, "received");
+    const QString type = str(p, "type");
+    for (const QString &agr : {QString("SQP"), QString("AP")}) {
+        for (const CommType &t : commTypes(agr)) {
+            if (t.label != type) continue;
+            if (t.noResponse) { if (note) *note = "No response required"; return QDate(); }
+            if (t.asap) { if (note) *note = "As soon as possible"; return QDate(); }
+            if (t.days < 0 || !received.isValid()) { if (note) *note = "Enter the due date"; return QDate(); }
+            // With an AP in force, inspector designations are accepted unless rejected within 90 days.
+            if (type.startsWith("Proposal to designate") && QSettings().value("Org/apInForce", true).toBool()) {
+                if (note) *note = "Accepted unless rejected";
+                return received.addDays(90);
+            }
+            return received.addDays(t.days);
+        }
+    }
+    if (note) *note = "Enter the due date";
+    return QDate();
+}
+
 double effectiveKilograms(const QString &elementCode, double grams, double enrichmentPercent) {
     const double kg = grams / 1000.0;
     const double e = enrichmentPercent / 100.0;
@@ -77,11 +270,13 @@ double effectiveKilograms(const QString &elementCode, double grams, double enric
 }
 
 QStringList keys() {
-    return {"sqp_initial_report", "sqp_annual_report", "sqp_facility_notice", "sqp_exempted",
+    return {"sqp_initial_report", "sqp_annual_report", "sqp_transfer_report", "sqp_facility_notice",
+            "sqp_exempted", "sqp_lof", "sqp_special_report", "sqp_correspondence",
             "csa_facility", "csa_mba", "csa_kmp", "csa_diq", "csa_special_report", "csa_srd",
-            "csa_transfer",
+            "csa_transfer", "csa_correspondence",
             "ap_rd", "ap_site", "ap_manufacturing", "ap_mines", "ap_source_material",
-            "ap_exempted", "ap_waste", "ap_annex2_exports", "ap_plans", "ap_complementary_access"};
+            "ap_exempted", "ap_waste", "ap_annex2_exports", "ap_plans", "ap_complementary_access",
+            "ap_correspondence", "ap_checklist"};
 }
 
 ModuleSpec spec(const QString &key) {
@@ -90,108 +285,439 @@ ModuleSpec spec(const QString &key) {
 
     // ─────────────────────────────── SQP ───────────────────────────────────
     if (key == "sqp_initial_report") {
-        s.agreement = "SQP"; s.code = "1.2"; s.title = "Initial Report";
-        s.legalRef = "INFCIRC/153 para. 62; GOV/INF/276/Mod.1";
-        s.description = "One-time declaration of all nuclear material in the State, by location, "
-                        "as of the date the agreement entered into force. Each line is one holding.";
+        s.agreement = "SQP"; s.code = "1.2"; s.title = "Report on Nuclear Material (Initial Report and Updates)";
+        s.legalRef = "INFCIRC/153 paras. 33, 34(c), 62; GOV/INF/276/Mod.1; IAEA Services Series 22 App. 2";
+        s.description = "Part 2 of the IAEA form: one line per entry at each location, with the weight of the "
+                        "element (kg for T, D and N; g for P and E — use g for small amounts so no line reads 0). "
+                        "Keep the register current: for the annual update mark a line Added, Changed or Deleted "
+                        "and explain the change in Comments. Material in mining or ore processing is not reported.";
+        s.formExport = "IAEA Form (PDF)";
         s.fields = {
             F("as_of_date", "Inventory as of", FieldType::Date, true),
-            F("location", "Location / holder", FieldType::Text, true, true, {}, "e.g. University physics department"),
-            F("material", "Material description", FieldType::Text, true, true, {}, "e.g. Depleted uranium shielding"),
+            T(F("location", "Name of location", FieldType::Text, true, true, {}, "e.g. University of X — Chemistry Dept."),
+              "A unique name for each location; one Part 2 page is produced per location."),
+            T(F("entry_no", "Entry no.", FieldType::Integer, true), "Line number on the location's page (1, 2, 3 …)."),
+            F("coordinates", "Coordinates (lat, long)", FieldType::Text, false, false, {}, "e.g. -1.9441, 30.0619"),
+            F("owner", "Owner / operator", FieldType::Text, false, false),
+            F("material", "General description and use", FieldType::Text, true, true, {}, "e.g. DU shielding of Co-60 teletherapy head"),
+            F("items", "Number of items", FieldType::Integer),
+            T(F("form", "Type of material", FieldType::EditableChoice, false, true,
+              {"Metal", "Alloy", "Oxide powder", "Pellets", "Solution", "Chemical reagent", "Sealed source",
+               "Shielding / container", "Counterweight", "Reference / calibration standard", "Other"}),
+              "Physical or chemical form; say if it is a sealed source."),
+            T(F("compound", "Compound", FieldType::EditableChoice, false, false, compoundOptions()),
+              "If only the compound weight is known, select the compound: AIR calculates the element weight."),
+            T(F("compound_weight", "Compound weight", FieldType::Decimal, false, false), "In the unit selected below."),
             F("element", "Element", FieldType::Element, true),
-            F("form", "Physical / chemical form", FieldType::EditableChoice, false, true,
-              {"Metal", "Oxide (UO2)", "Oxide (U3O8)", "UF6", "Nitrate / solution", "Sealed source", "Alloy", "Other"}),
-            F("weight", "Element weight (g)", FieldType::Decimal, true),
-            F("fissile", "Fissile isotope weight (g)", FieldType::Decimal),
-            F("enrichment", "Enrichment (wt% U-235)", FieldType::Decimal, false, true, {}, QString(), 4),
-            F("items", "No. of items", FieldType::Integer),
-            F("use", "Use", FieldType::EditableChoice, false, true,
-              {"Research", "Medical", "Industrial", "Shielding / counterweight", "Storage", "Other"}),
+            F("weight", "Weight of element", FieldType::Decimal, true),
+            F("unit", "Unit", FieldType::Choice, true, true, kWeightUnits),
+            F("enrichment", "Enrichment (%)", FieldType::Decimal, false, true, {}, QString(), 4),
+            F("isotope", "Isotope", FieldType::Choice, false, true, {"U-235", "U-233"}),
+            T(F("line_status", "Line status", FieldType::Choice, true, true,
+                {"Initial report", "Unchanged", "Added", "Changed", "Deleted"}),
+              "Updates use the same form: deleted lines are struck through, changed lines shaded."),
+            F("change_date", "Date of change", FieldType::Date),
+            T(F("comments", "Comments", FieldType::MultiLine), "Explain each change, e.g. \"70 g consumed in process\"."),
+        };
+        s.computed = {
+            {"Effective kg", [](const QVariantMap &p) {
+                 if (str(p, "line_status") == "Deleted") return QString("— (deleted)");
+                 return fmt(effectiveKilograms(elementCode(p), gramsOf(p), num(p, "enrichment")), 5); },
+             nullptr},
+            {"Change explained", [](const QVariantMap &p) {
+                 const QString st = str(p, "line_status");
+                 if (st != "Added" && st != "Changed" && st != "Deleted") return QString("—");
+                 return str(p, "comments").isEmpty() ? QString("Comment missing") : QString("Yes"); },
+             [](const QVariantMap &p) {
+                 const QString st = str(p, "line_status");
+                 return (st == "Added" || st == "Changed" || st == "Deleted") && str(p, "comments").isEmpty(); }},
+        };
+        s.complete = [](QVariantMap &p) { completeElementWeight(p, "weight", "compound", "compound_weight"); };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            const QString e = elementCode(p), unit = str(p, "unit");
+            if (num(p, "weight") <= 0) w << "The weight of the element is zero. Enter the element weight, or the compound and its weight.";
+            if (QString("TDN").contains(e) && unit == "g" && num(p, "weight") >= 1000)
+                w << "Thorium, depleted and natural uranium are normally reported in kg.";
+            if (QString("PE").contains(e) && unit == "kg")
+                w << "Plutonium and enriched uranium are reported in g.";
+            if (unit == "kg" && num(p, "weight") > 0 && num(p, "weight") < 0.001)
+                w << "Below 1 g in kg would be shown as 0 — report the line in g.";
+            if (e == "E" && num(p, "enrichment") <= 0) w << "Enriched uranium needs the enrichment (%).";
+            if (e != "E" && num(p, "enrichment") > 0 && e != "D" && e != "N")
+                w << "Enrichment applies to uranium only.";
+            if (!str(p, "isotope").isEmpty() && e != "E") w << "The isotope (U-235 / U-233) is given for enriched uranium only.";
+            const QString st = str(p, "line_status");
+            if ((st == "Added" || st == "Changed" || st == "Deleted") && str(p, "comments").isEmpty())
+                w << "Explain the change in Comments (e.g. \"70 g consumed in process\", \"discarded in radwaste\").";
+            if ((st == "Added" || st == "Changed" || st == "Deleted") && str(p, "change_date").isEmpty())
+                w << "Enter the date of the change.";
+            const QString mm = compoundElementMismatch(p, "compound");
+            if (!mm.isEmpty()) w << mm;
+            return w;
+        };
+    }
+    else if (key == "sqp_annual_report") {
+        s.agreement = "SQP"; s.code = "1.3"; s.title = "Inventory Changes and Annual Update";
+        s.legalRef = "GOV/INF/276/Mod.1; INFCIRC/153 paras. 62–65; IAEA Services Series 22 §5";
+        s.description = "Log of every change to the nuclear material inventory during the year (receipts, "
+                        "consumption, discards, transfers, discoveries) used to prepare the annual update of the "
+                        "report on nuclear material, or a statement that no change occurred.";
+        s.fields = {
+            F("year", "Reporting year", FieldType::Integer, true),
+            F("report_type", "Entry type", FieldType::Choice, true, true, {"Inventory change", "No change statement"}),
+            F("change_date", "Date of change", FieldType::Date),
+            F("location", "Location", FieldType::Text),
+            F("entry_ref", "Report entry no.", FieldType::Text),
+            F("change_code", "Change", FieldType::EditableChoice, false, true,
+              {"RD — Received from a domestic supplier", "RF — Imported", "GA — Discovered / previously unreported",
+               "SD — Shipped to another location in the State", "SF — Exported",
+               "LN — Consumed in a process", "LD — Discarded as radioactive waste", "LA — Accidental loss",
+               "EU/EQ — Exempted", "DU/DQ — De-exempted", "TU/TW — Safeguards terminated",
+               "Moved between locations (no change in State total)"}),
+            F("element", "Element", FieldType::Element),
+            F("weight", "Element weight", FieldType::Decimal),
+            F("unit", "Unit", FieldType::Choice, false, true, kWeightUnits),
+            F("enrichment", "Enrichment (%)", FieldType::Decimal, false, true, {}, QString(), 4),
+            F("counterpart", "Shipper / receiver", FieldType::Text),
+            F("reference", "Document reference", FieldType::Text),
+            F("submitted", "Reported to IAEA on", FieldType::Date),
             F("notes", "Remarks", FieldType::MultiLine, false, false),
         };
         s.computed = {
             {"Effective kg", [](const QVariantMap &p) {
-                 return fmt(effectiveKilograms(elementCode(p), num(p, "weight"), num(p, "enrichment")), 5); },
-             nullptr},
+                 if (str(p, "report_type") != "Inventory change") return QString("—");
+                 return fmt(effectiveKilograms(elementCode(p), gramsOf(p), num(p, "enrichment")), 5); }, nullptr},
+            {"Update due", [](const QVariantMap &p) {
+                 return sqpAnnualDueText(p.value("year").toInt() + 1); },
+             [](const QVariantMap &p) {
+                 return str(p, "submitted").isEmpty()
+                        && overdue(QDate::fromString(sqpAnnualDueText(p.value("year").toInt() + 1), "yyyy-MM-dd")); }},
+        };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            if (str(p, "report_type") == "Inventory change") {
+                if (str(p, "change_code").isEmpty()) w << "Select the kind of change.";
+                if (num(p, "weight") <= 0) w << "Enter the element weight of the change.";
+                if (str(p, "change_code").startsWith("RF") || str(p, "change_code").startsWith("SF"))
+                    w << "Imports and exports are also reported on 1.4 Export and Import Reports.";
+            }
+            return w;
         };
     }
-    else if (key == "sqp_annual_report") {
-        s.agreement = "SQP"; s.code = "1.3"; s.title = "Annual Inventory Change Report";
-        s.legalRef = "GOV/INF/276/Mod.1; INFCIRC/153 paras. 62–64";
-        s.description = "Yearly report of changes to the nuclear material inventory, or a statement "
-                        "that no change occurred during the reporting year.";
+    else if (key == "sqp_transfer_report") {
+        s.agreement = "SQP"; s.code = "1.4"; s.title = "Export and Import Reports";
+        s.legalRef = "INFCIRC/153 paras. 34(a)–(c), 91–95; GOV/INF/276/Mod.1; IAEA Services Series 22 App. 3";
+        s.description = "Exports and imports of nuclear material in the IAEA format. 34(c) material is always "
+                        "reported; pre-34(c) material (e.g. ore concentrate) is reported unless it is for a "
+                        "specifically non-nuclear purpose; exports to a nuclear-weapon State are reported "
+                        "voluntarily. Report at least annually — the IAEA prefers within 30 days.";
+        s.formExport = "IAEA Form (PDF)";
         s.fields = {
-            F("year", "Reporting year", FieldType::Integer, true),
-            F("report_type", "Report type", FieldType::Choice, true, true,
-              {"Inventory change", "No change statement"}),
-            F("change_date", "Date of change", FieldType::Date),
-            F("change_code", "Inventory change code", FieldType::EditableChoice, false, true, inventoryChangeCodes()),
-            F("element", "Element", FieldType::Element),
-            F("weight", "Element weight (g)", FieldType::Decimal),
-            F("fissile", "Fissile isotope weight (g)", FieldType::Decimal),
-            F("counterpart", "Shipper / receiver", FieldType::Text),
-            F("reference", "Document reference", FieldType::Text),
-            F("submitted", "Submitted to IAEA on", FieldType::Date),
+            F("direction", "Direction", FieldType::Choice, true, true, {"Export", "Import"}),
+            T(F("date", "Shipping date (export) / receipt date (import)", FieldType::Date, true),
+              "Export: date of shipment. Import: date of receipt in the State."),
+            F("country", "Final destination (export) / origin (import)", FieldType::Country, true),
+            F("transit", "Intermediate destinations / transit States", FieldType::Text),
+            F("other_date", "Est. arrival (export) / shipment from origin (import)", FieldType::Date),
+            F("stage", "Material", FieldType::Choice, true, true,
+              {"34(c) — nuclear material", "Pre-34(c) — ore concentrate or other source material"}),
+            F("purpose", "Purpose", FieldType::Choice, true, true, {"Nuclear", "Specifically non-nuclear"}),
+            F("composition", "Chemical composition", FieldType::EditableChoice, false, true, compoundOptions()),
+            F("compound_weight", "Compound weight (kg)", FieldType::Decimal, false, false),
+            F("element", "Category (element)", FieldType::Element, true),
+            F("weight", "Contained element (kg)", FieldType::Decimal, true),
+            F("enrichment", "Enrichment (%)", FieldType::Decimal, false, true, {}, QString(), 4),
+            F("lot", "Identification / batch-lot", FieldType::Text),
+            F("containers", "Shipping containers (no., net / gross kg)", FieldType::Text, false, false),
+            T(F("notified", "Advance notification sent on", FieldType::Date, false, false),
+              "Required for transfers above one effective kilogram (paras. 92 and 95)."),
+            F("reported", "Reported to IAEA on", FieldType::Date),
+            F("reference", "Reference", FieldType::Text),
             F("notes", "Remarks", FieldType::MultiLine, false, false),
+        };
+        auto requirement = [](const QVariantMap &p) -> QString {
+            const bool exp = str(p, "direction") == "Export";
+            if (str(p, "stage").startsWith("34(c)")) return "Report";
+            if (str(p, "purpose") != "Nuclear")
+                return exp ? "Not under para. 34(a) — AP 2.a.(vi)(b) if > 10 t U / 20 t Th"
+                           : "Not under para. 34(b) — AP 2.a.(vi)(c) if > 10 t U / 20 t Th";
+            if (exp && ModuleCatalog::isNuclearWeaponState(str(p, "country"))) return "Voluntary (export to an NWS)";
+            return exp ? "Report (para. 34(a))" : "Report (para. 34(b))";
+        };
+        // Successive shipments to/from the same State within three months count together.
+        auto aggregateEkg = [](const QVariantMap &p) {
+            const QDate d = dateOf(p, "date");
+            double total = 0;
+            for (const SafeguardsRecord &r : DatabaseManager::instance().getRecords("sqp_transfer_report")) {
+                const QVariantMap &o = r.payload;
+                if (str(o, "direction") != str(p, "direction") || str(o, "country") != str(p, "country")
+                    || !str(o, "stage").startsWith("34(c)")) continue;
+                const QDate od = dateOf(o, "date");
+                if (d.isValid() && od.isValid() && qAbs(od.daysTo(d)) > 92) continue;
+                total += effectiveKilograms(elementCode(o), num(o, "weight") * 1000.0, num(o, "enrichment"));
+            }
+            return total;
+        };
+        s.computed = {
+            {"Effective kg", [](const QVariantMap &p) {
+                 return fmt(effectiveKilograms(elementCode(p), num(p, "weight") * 1000.0, num(p, "enrichment")), 5); },
+             nullptr},
+            {"Reporting", [requirement](const QVariantMap &p) { return requirement(p); }, nullptr},
+            {"Report by", [requirement](const QVariantMap &p) {
+                 const QDate d = dateOf(p, "date");
+                 if (!requirement(p).startsWith("Report") && !requirement(p).startsWith("Voluntary")) return QString("—");
+                 if (!str(p, "reported").isEmpty()) return QString("Reported");
+                 return d.isValid() ? QString("%1 (preferred); %2 at latest")
+                                          .arg(iso(d.addDays(30)), sqpAnnualDueText(d.year() + 1))
+                                    : QString("—"); },
+             [requirement](const QVariantMap &p) {
+                 const QDate d = dateOf(p, "date");
+                 return requirement(p).startsWith("Report") && str(p, "reported").isEmpty() && d.isValid()
+                        && overdue(QDate::fromString(sqpAnnualDueText(d.year() + 1), "yyyy-MM-dd")); }},
+            {"Advance notice", [aggregateEkg](const QVariantMap &p) {
+                 if (!str(p, "stage").startsWith("34(c)")) return QString("Not required");
+                 const double ekg = aggregateEkg(p);
+                 if (ekg <= 1.0) return QString("Not required (%1 ekg)").arg(fmt(ekg, 4));
+                 const QString when = str(p, "direction") == "Export"
+                     ? "≥ 2 weeks before preparation for shipping (para. 92)"
+                     : "before the State assumes responsibility (para. 95)";
+                 if (!str(p, "notified").isEmpty()) return QString("Sent %1").arg(str(p, "notified"));
+                 return QString("Required — %1 ekg in 3 months; %2").arg(fmt(ekg, 3), when); },
+             [aggregateEkg](const QVariantMap &p) {
+                 return str(p, "stage").startsWith("34(c)") && str(p, "notified").isEmpty() && aggregateEkg(p) > 1.0; }},
+        };
+        s.complete = [](QVariantMap &p) { completeElementWeight(p, "weight", "composition", "compound_weight"); };
+        s.check = [aggregateEkg](const QVariantMap &p) {
+            QStringList w;
+            if (num(p, "weight") <= 0) w << "Enter the quantity of contained element (kg), or the composition and compound weight.";
+            if (elementCode(p) == "E" && num(p, "enrichment") <= 0) w << "Enriched uranium needs the enrichment (%).";
+            if (str(p, "stage").startsWith("Pre-34(c)") && QString("EP").contains(elementCode(p)))
+                w << "Enriched uranium and plutonium are always 34(c) nuclear material.";
+            const QString mm = compoundElementMismatch(p, "composition");
+            if (!mm.isEmpty()) w << mm;
+            if (str(p, "direction") == "Import" && str(p, "stage").startsWith("34(c)") && aggregateEkg(p) > 1.0)
+                w << "Imports above one effective kilogram need advance notification (para. 95). Check on "
+                     "1.1 Eligibility Monitor that the SQP quantity limits are still met.";
+            return w;
         };
     }
     else if (key == "sqp_facility_notice") {
-        s.agreement = "SQP"; s.code = "1.4"; s.title = "Facility Decision Notification";
-        s.legalRef = "GOV/INF/276/Mod.1 (modified SQP); INFCIRC/153 para. 42";
-        s.description = "Notify the IAEA as soon as a decision is taken to construct or authorise the "
-                        "construction of a facility. Once material is in a facility the SQP no longer applies.";
+        s.agreement = "SQP"; s.code = "1.5"; s.title = "Facility Decisions and Design Information";
+        s.legalRef = "GOV/INF/276/Mod.1 Annex B I.(3)(b); INFCIRC/153 paras. 42–45; SA Codes 3.1.2–3.1.5";
+        s.description = "Modified SQP: notify the IAEA as soon as the decision to construct or to authorise "
+                        "construction of a facility is taken. Original SQP: design information is due at least "
+                        "180 days before nuclear material is introduced into a facility. The SQP ceases to apply "
+                        "once nuclear material is in a facility.";
         s.fields = {
+            F("notice_type", "Notification", FieldType::Choice, true, true,
+              {"Decision to construct / authorise construction (modified SQP)",
+               "Preliminary design information (SA 3.1.2–3.1.3)",
+               "DIQ on preliminary construction plans (≥ 180 days before construction)",
+               "DIQ on as-built design (≥ 180 days before first receipt of material)",
+               "Design information before material is introduced (original SQP, ≥ 180 days)"}),
             F("decision_date", "Decision date", FieldType::Date, true),
             F("facility_name", "Facility name", FieldType::Text, true),
             F("facility_type", "Facility type", FieldType::EditableChoice, true, true,
               {"Research reactor", "Power reactor", "Critical assembly", "Conversion plant",
                "Fuel fabrication plant", "Enrichment plant", "Reprocessing plant", "Storage facility", "Other"}),
             F("location", "Location", FieldType::Text),
-            F("authority", "Deciding / authorising body", FieldType::Text),
+            F("authority", "Deciding / authorising body", FieldType::Text, false, false),
             F("construction", "Planned start of construction", FieldType::Date),
-            F("operation", "Planned start of operation", FieldType::Date),
-            F("notified", "Notified to IAEA on", FieldType::Date),
+            F("first_material", "Planned first receipt of nuclear material", FieldType::Date),
+            F("operation", "Planned start of operation", FieldType::Date, false, false),
+            F("notified", "Sent to IAEA on", FieldType::Date),
             F("status", "Status", FieldType::Choice, true, true, {"Draft", "Notified", "Acknowledged"}),
-            F("description", "Description", FieldType::MultiLine, false, false),
+            F("description", "Description (e.g. \"two light water reactors, about 700 MW each\")", FieldType::MultiLine, false, false),
+        };
+        auto due = [](const QVariantMap &p) -> QDate {
+            const QString t = str(p, "notice_type");
+            if (t.startsWith("DIQ on preliminary")) return dateOf(p, "construction").addDays(-180);
+            if (t.startsWith("DIQ on as-built") || t.startsWith("Design information before"))
+                return dateOf(p, "first_material").addDays(-180);
+            return dateOf(p, "decision_date");   // as soon as possible after the decision
         };
         s.computed = {
-            {"Notification", [](const QVariantMap &p) {
-                 const QDate d = dateOf(p, "decision_date"), n = dateOf(p, "notified");
-                 if (!n.isValid()) return QString("Not yet notified");
-                 return QString("%1 days after decision").arg(d.isValid() ? d.daysTo(n) : 0); },
-             [](const QVariantMap &p) { return !dateOf(p, "notified").isValid(); }},
+            {"Due by", [due](const QVariantMap &p) {
+                 const QDate d = due(p);
+                 if (!d.isValid()) return QString("Enter the planned date");
+                 return str(p, "notice_type").startsWith("Decision") || str(p, "notice_type").startsWith("Preliminary")
+                        ? QString("As soon as possible after %1").arg(iso(d)) : iso(d); },
+             [due](const QVariantMap &p) {
+                 if (!str(p, "notified").isEmpty()) return false;
+                 const QDate d = due(p);
+                 if (str(p, "notice_type").startsWith("Decision")) return d.isValid() && d.daysTo(QDate::currentDate()) > 14;
+                 return overdue(d); }},
+            {"Timeliness", [due](const QVariantMap &p) {
+                 const QDate n = dateOf(p, "notified"), d = due(p);
+                 if (!n.isValid()) return QString("Not yet sent");
+                 if (!d.isValid()) return QString("Sent %1").arg(iso(n));
+                 const qint64 k = d.daysTo(n);
+                 if (str(p, "notice_type").startsWith("Decision") || str(p, "notice_type").startsWith("Preliminary"))
+                     return QString("%1 days after decision").arg(k);
+                 return k <= 0 ? QString("On time (%1 days early)").arg(-k) : QString("%1 days late").arg(k); },
+             [due](const QVariantMap &p) {
+                 const QDate n = dateOf(p, "notified"), d = due(p);
+                 return n.isValid() && d.isValid() && !str(p, "notice_type").startsWith("Decision")
+                        && !str(p, "notice_type").startsWith("Preliminary") && n > d; }},
+        };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            const QString t = str(p, "notice_type");
+            if (t.startsWith("DIQ on preliminary") && str(p, "construction").isEmpty())
+                w << "Enter the planned start of construction to calculate the due date.";
+            if ((t.startsWith("DIQ on as-built") || t.startsWith("Design information before")) && str(p, "first_material").isEmpty())
+                w << "Enter the planned first receipt of nuclear material to calculate the due date.";
+            return w;
         };
     }
     else if (key == "sqp_exempted") {
-        s.agreement = "SQP"; s.code = "1.5"; s.title = "Exempted Material Register";
-        s.legalRef = "INFCIRC/153 paras. 36–38";
-        s.description = "Nuclear material exempted from safeguards, its use, location and any later "
-                        "de-exemption or termination.";
+        s.agreement = "SQP"; s.code = "1.6"; s.title = "Exemption Requests and Exempted Material";
+        s.legalRef = "INFCIRC/153 paras. 36–38; INFCIRC/540 Art. 2.a.(vii); IAEA Services Series 22 §5.6";
+        s.description = "Exemption is requested by letter that refers to the items in the report on nuclear "
+                        "material (para. 36(b) non-nuclear use, or para. 37 quantity). Before exempted material is "
+                        "exported, or processed or stored with safeguarded material, request de-exemption.";
         s.fields = {
-            F("date", "Exemption date", FieldType::Date, true),
+            F("request_date", "Request sent to IAEA", FieldType::Date),
+            F("date", "Exemption granted on", FieldType::Date),
             F("basis", "Exemption basis", FieldType::Choice, true, true,
               {"Para. 36(a) — gram quantities as sensing component",
                "Para. 36(b) — non-nuclear activities (recoverable)",
                "Para. 36(c) — plutonium with > 80% Pu-238",
                "Para. 37 — quantity limits"}),
+            F("report_entry", "Report entries (location / entry no.)", FieldType::Text),
             F("element", "Element", FieldType::Element, true),
             F("material", "Material description", FieldType::Text, true),
-            F("weight", "Element weight (g)", FieldType::Decimal, true),
-            F("fissile", "Fissile isotope weight (g)", FieldType::Decimal),
+            F("weight", "Element weight", FieldType::Decimal, true),
+            F("unit", "Unit", FieldType::Choice, false, true, {"g", "kg"}),
+            F("enrichment", "Enrichment (%)", FieldType::Decimal, false, true, {}, QString(), 4),
             F("location", "Location", FieldType::Text, true),
             F("use", "Use", FieldType::Text),
-            F("status", "Status", FieldType::Choice, true, true, {"Exempted", "De-exempted", "Terminated"}),
+            F("end_use", "In non-nuclear end-use form", FieldType::Choice, false, true,
+              {"No — not yet in end-use form", "Yes — in end-use form"}),
+            F("status", "Status", FieldType::Choice, true, true,
+              {"Requested", "Exempted", "De-exemption requested", "De-exempted", "Terminated"}),
             F("status_date", "Status date", FieldType::Date),
+            F("deexempt_reason", "Reason for de-exemption", FieldType::EditableChoice, false, false,
+              {"Export (change of ownership)", "Processing with non-exempted material",
+               "Storage with safeguarded material", "Return to nuclear use"}),
             F("reference", "IAEA reference", FieldType::Text),
             F("notes", "Remarks", FieldType::MultiLine, false, false),
         };
+        s.computed = {
+            {"Effective kg", [](const QVariantMap &p) {
+                 return fmt(effectiveKilograms(elementCode(p), gramsOf(p), num(p, "enrichment")), 5); }, nullptr},
+            {"AP 2.a.(vii)", [](const QVariantMap &p) {
+                 const QString st = str(p, "status");
+                 if (st != "Exempted" && st != "De-exemption requested") return QString("—");
+                 if (str(p, "basis").startsWith("Para. 37")) return QString("Declare — (a)");
+                 if (str(p, "basis").startsWith("Para. 36(b)")) {
+                     if (str(p, "end_use").startsWith("Yes")) return QString("Not required (end-use form)");
+                     return exceedsPara37(elementCode(p), gramsOf(p) / 1000.0, num(p, "enrichment"))
+                            ? QString("Declare — (b)") : QString("Not required (below para. 37)");
+                 }
+                 return QString("Not required"); }, nullptr},
+        };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            if (str(p, "status").startsWith("De-exempt") && str(p, "deexempt_reason").isEmpty())
+                w << "Enter the reason for de-exemption.";
+            if (str(p, "basis").startsWith("Para. 36(c)") && elementCode(p) != "P")
+                w << "Para. 36(c) applies to plutonium only.";
+            return w;
+        };
+    }
+    else if (key == "sqp_lof") {
+        s.agreement = "SQP"; s.code = "1.7"; s.title = "Location Information (LOFs)";
+        s.legalRef = "INFCIRC/153 para. 49; SA Codes 3.1.9–3.1.11; IAEA Services Series 22 Table 1";
+        s.description = "Information on every location where nuclear material is customarily used: geographic "
+                        "location, user, use, and accountancy and control procedures. Update it at least "
+                        "annually and within 30 days of a change; a new location is notified at least 180 days "
+                        "before it receives nuclear material.";
+        s.fields = {
+            F("name", "Name of location", FieldType::Text, true),
+            F("coordinates", "Geographical coordinates", FieldType::Text, true, true, {}, "lat, long"),
+            F("visit_address", "Visiting address", FieldType::Text),
+            F("mail_address", "Mailing address", FieldType::Text, false, false),
+            F("owner", "Owner / operator", FieldType::Text, true),
+            F("responsible", "Person responsible for accountancy", FieldType::Text),
+            F("use", "Use of nuclear material", FieldType::EditableChoice, true, true,
+              {"Research / university laboratory", "Hospital / medical", "Industrial gauges or radiography",
+               "Shielding (DU containers, collimators)", "Counterweights", "Storage of disused material",
+               "Chemical reagents", "Other"}),
+            F("status", "Operational status", FieldType::Choice, true, true,
+              {"Operating", "Planned", "Closed — no nuclear material", "Decommissioned"}),
+            F("first_receipt", "Planned first receipt (new location)", FieldType::Date, false, false),
+            F("change_date", "Date of last change", FieldType::Date, false, false),
+            F("last_update", "Information last sent to IAEA", FieldType::Date),
+            F("procedures", "Accountancy and control procedures", FieldType::MultiLine, true),
+        };
+        auto nextDue = [](const QVariantMap &p, QString *why) -> QDate {
+            const QDate last = dateOf(p, "last_update"), change = dateOf(p, "change_date"),
+                        first = dateOf(p, "first_receipt");
+            if (str(p, "status") == "Planned" && first.isValid() && !last.isValid()) {
+                *why = "new location"; return first.addDays(-180);
+            }
+            if (change.isValid() && (!last.isValid() || last < change)) { *why = "change"; return change.addDays(30); }
+            if (!last.isValid()) { *why = "not yet sent"; return QDate(); }
+            *why = "annual"; return last.addYears(1);
+        };
+        s.computed = {
+            {"Next update due", [nextDue](const QVariantMap &p) {
+                 QString why;
+                 const QDate d = nextDue(p, &why);
+                 return d.isValid() ? QString("%1 (%2)").arg(iso(d), why) : QString("Not yet sent"); },
+             [nextDue](const QVariantMap &p) {
+                 QString why;
+                 const QDate d = nextDue(p, &why);
+                 return d.isValid() ? overdue(d) : str(p, "status") == "Operating"; }},
+        };
+    }
+    else if (key == "sqp_special_report") {
+        s.agreement = "SQP"; s.code = "1.8"; s.title = "Special Reports (Loss or Seizure)";
+        s.legalRef = "INFCIRC/153 paras. 68, 97; SA Code 3.5.1; IAEA Services Series 22 §5.7";
+        s.description = "Report to the IAEA within 72 hours any loss of nuclear material, seizure of material "
+                        "out of regulatory control, unexpected change in containment, or loss or significant "
+                        "delay during an international transfer. Give the ITDB reference where one exists.";
+        s.fields = {
+            F("incident_date", "Date of event / discovery", FieldType::Date, true),
+            F("report_type", "Report type", FieldType::Choice, true, true,
+              {"Loss of nuclear material (para. 68(a))", "Seizure / material out of regulatory control",
+               "Unexpected change in containment (para. 68(b))",
+               "Loss or significant delay during international transfer (para. 97)"}),
+            F("location", "Location", FieldType::Text, true),
+            F("element", "Element", FieldType::Element),
+            F("weight", "Quantity involved", FieldType::Decimal),
+            F("unit", "Unit", FieldType::Choice, false, true, {"g", "kg"}),
+            F("itdb", "ITDB / police reference", FieldType::Text),
+            F("report_date", "Reported to IAEA on", FieldType::Date),
+            F("status", "Status", FieldType::Choice, true, true, {"Draft", "Submitted", "Closed"}),
+            F("reference", "Reference", FieldType::Text),
+            F("description", "Description of the event", FieldType::MultiLine, true, false),
+            F("actions", "Actions taken (recovery, investigation)", FieldType::MultiLine, false, false),
+        };
+        s.computed = {
+            {"72-hour check", [](const QVariantMap &p) {
+                 const QDate i = dateOf(p, "incident_date"), r = dateOf(p, "report_date");
+                 if (!r.isValid()) return QString("Not reported — due %1").arg(iso(i.addDays(3)));
+                 const qint64 d = i.isValid() ? i.daysTo(r) : 0;
+                 return d <= 3 ? QString("Within 72 h") : QString("%1 days — late").arg(d); },
+             [](const QVariantMap &p) {
+                 const QDate i = dateOf(p, "incident_date"), r = dateOf(p, "report_date");
+                 return r.isValid() ? (i.isValid() && i.daysTo(r) > 3) : overdue(i.addDays(3)); }},
+        };
+    }
+    else if (key == "sqp_correspondence") {
+        s = correspondenceSpec(key, "SQP", "1.9");
     }
 
     // ─────────────────────────────── CSA ───────────────────────────────────
     else if (key == "csa_facility") {
         s.agreement = "CSA"; s.code = "2.1"; s.title = "Facilities and Locations Outside Facilities";
-        s.legalRef = "INFCIRC/153 paras. 42–48, 98, 106";
-        s.description = "Register of facilities and locations outside facilities (LOFs) under safeguards.";
+        s.legalRef = "INFCIRC/153 paras. 42–49, 98, 106; SA Codes 3.1.1–3.1.11";
+        s.description = "Register of facilities and locations outside facilities (LOFs). Existing ones are "
+                        "reported within 60 days of entry into force; a new LOF at least 180 days before it "
+                        "receives material; changes to LOF information within 30 days.";
         s.fields = {
             F("code", "Facility code", FieldType::Text, true, true, {}, "IAEA facility code"),
             F("name", "Name", FieldType::Text, true),
@@ -201,22 +727,53 @@ ModuleSpec spec(const QString &key) {
                "Fuel fabrication plant", "Enrichment plant", "Reprocessing plant", "Storage facility",
                "Hospital / university / industry (LOF)", "Other"}),
             F("location", "Location", FieldType::Text),
-            F("operator", "Operator", FieldType::Text),
+            F("coordinates", "Geographical coordinates", FieldType::Text, false, false, {}, "lat, long"),
+            F("operator", "Operator / user", FieldType::Text),
             F("status", "Status", FieldType::Choice, true, true,
-              {"Planned", "Under construction", "Operating", "Shut down", "Decommissioned"}),
+              {"Planned", "Under construction", "Operating", "Shut down", "Closed down", "Decommissioned"}),
             F("since", "Under safeguards since", FieldType::Date),
+            F("construction_start", "Planned start of construction", FieldType::Date, false, false),
+            F("first_receipt", "Planned first receipt of material", FieldType::Date, false, false),
+            F("info_sent", "Design / LOF information sent", FieldType::Date),
+            F("change_date", "Date of last change", FieldType::Date, false, false),
+            F("change_reported", "Change reported on", FieldType::Date, false, false),
+            F("procedures", "Accountancy and control procedures (LOF)", FieldType::MultiLine, false, false),
             F("notes", "Remarks", FieldType::MultiLine, false, false),
+        };
+        s.computed = {
+            {"Information due", [](const QVariantMap &p) {
+                 const bool lof = str(p, "category").startsWith("Location");
+                 const QDate change = dateOf(p, "change_date");
+                 if (change.isValid() && str(p, "change_reported").isEmpty())
+                     return QString("Change: %1").arg(iso(lof ? change.addDays(30) : change));
+                 if (!str(p, "info_sent").isEmpty()) return QString("Sent");
+                 const QDate first = dateOf(p, "first_receipt"), build = dateOf(p, "construction_start");
+                 if (!lof && build.isValid() && build > QDate::currentDate())
+                     return QString("DIQ: %1").arg(iso(build.addDays(-180)));
+                 if (first.isValid()) return QString("%1: %2").arg(lof ? "LOF information" : "As-built DIQ", iso(first.addDays(-180)));
+                 const QDate eif = QDate::fromString(QSettings().value("Org/csaEntryIntoForce").toString(), "yyyy-MM-dd");
+                 return eif.isValid() ? QString("Existing: %1").arg(iso(eif.addDays(60))) : QString("Not yet sent"); },
+             [](const QVariantMap &p) {
+                 const bool lof = str(p, "category").startsWith("Location");
+                 const QDate change = dateOf(p, "change_date");
+                 if (change.isValid() && str(p, "change_reported").isEmpty()) return lof && overdue(change.addDays(30));
+                 if (!str(p, "info_sent").isEmpty()) return false;
+                 const QDate first = dateOf(p, "first_receipt");
+                 return first.isValid() && overdue(first.addDays(-180)); }},
         };
     }
     else if (key == "csa_mba") {
         s.agreement = "CSA"; s.code = "2.1"; s.title = "Material Balance Areas";
         s.legalRef = "INFCIRC/153 paras. 46(b), 110";
-        s.description = "Material balance areas (MBAs) used across ICR, LII, NLI, MBR and General Ledger.";
+        s.description = "Material balance areas (MBAs) used across ICR, LII, NLI, MBR and General Ledger. LOFs "
+                        "may be combined in one catch-all MBA when its total is below one effective kilogram.";
         s.fields = {
             F("code", "MBA code", FieldType::Text, true, true, {}, "e.g. XXA1"),
             F("facility", "Facility", FieldType::Facility, true),
             F("description", "Description", FieldType::Text, true),
             F("responsible", "Responsible officer", FieldType::Text),
+            F("pit_frequency", "Physical inventory taking", FieldType::EditableChoice, false, true,
+              {"Annual", "Every 6 months", "As agreed in the Facility Attachment"}),
             F("status", "Status", FieldType::Choice, true, true, {"Active", "Inactive"}),
             F("notes", "Remarks", FieldType::MultiLine, false, false),
         };
@@ -235,55 +792,92 @@ ModuleSpec spec(const QString &key) {
         };
     }
     else if (key == "csa_diq") {
-        s.agreement = "CSA"; s.code = "2.2"; s.title = "Design Information Questionnaire (DIQ)";
-        s.legalRef = "INFCIRC/153 paras. 42–48";
-        s.description = "Design information provided for each facility, its updates and the design "
-                        "information verification (DIV) carried out by the IAEA.";
+        s.agreement = "CSA"; s.code = "2.2"; s.title = "Design Information (DIQ)";
+        s.legalRef = "INFCIRC/153 paras. 8, 42–45; SA Code 3.1.1–3.1.8; GOV/2554/Att.2/Rev.2";
+        s.description = "Design information for each facility by Subsidiary Arrangements code, with its due date, "
+                        "and the design information verification (DIV) carried out by the IAEA.";
+        const QStringList diqTypes = {
+            "3.1.1 — Existing facility (within 60 days of entry into force)",
+            "3.1.2 — Preliminary information on a new facility (decision to construct)",
+            "3.1.3 — Further design information as the design develops",
+            "3.1.4 — DIQ on preliminary construction plans (≥ 180 days before construction)",
+            "3.1.5 — DIQ on as-built design (≥ 180 days before first receipt of material)",
+            "3.1.6 — Proposed significant change (when the decision to modify is taken)",
+            "3.1.7 — As-built significant change (as soon as possible after completion)",
+            "3.1.8 — Other change (with the first ICR after the modification)"};
         s.fields = {
             F("facility", "Facility", FieldType::Facility, true),
-            F("diq_type", "DIQ type", FieldType::Choice, true, true, {"Initial DIQ", "Update", "Revision"}),
+            F("diq_type", "Design information", FieldType::EditableChoice, true, true, diqTypes),
+            T(F("event_date", "Reference date", FieldType::Date),
+              "3.1.1: entry into force; 3.1.2/3.1.6: decision date; 3.1.4: start of construction; "
+              "3.1.5: first receipt of material; 3.1.7: completion of the change; 3.1.8: first ICR after the change."),
             F("version", "Version", FieldType::Text),
             F("submitted", "Submitted on", FieldType::Date),
             F("status", "Status", FieldType::Choice, true, true, {"Draft", "Submitted", "Verified (DIV)", "Superseded"}),
             F("div_date", "DIV date", FieldType::Date),
-            F("max_inventory", "Maximum inventory", FieldType::Text),
+            F("max_inventory", "Maximum inventory", FieldType::Text, false, false),
             F("reference", "Reference", FieldType::Text),
-            F("purpose", "Facility purpose and description", FieldType::MultiLine, true, false),
-            F("material", "Nuclear material handled (form, quantity, enrichment)", FieldType::MultiLine, false, false),
-            F("structure", "MBA / KMP structure and measurement system", FieldType::MultiLine, false, false),
-            F("containment", "Containment, surveillance and safety features", FieldType::MultiLine, false, false),
+            F("purpose", "Identification, purpose, nominal capacity and location (para. 43(a))", FieldType::MultiLine, true, false),
+            F("material", "Arrangement, form, location and flow of nuclear material (para. 43(b))", FieldType::MultiLine, false, false),
+            F("containment", "Accountancy, containment and surveillance features (para. 43(c))", FieldType::MultiLine, false, false),
+            F("structure", "Accountancy and control procedures, MBAs, PIT (para. 43(d))", FieldType::MultiLine, false, false),
+        };
+        auto due = [](const QVariantMap &p) -> QDate {
+            const QString t = str(p, "diq_type");
+            const QDate e = dateOf(p, "event_date");
+            if (!e.isValid()) return QDate();
+            if (t.startsWith("3.1.1")) return e.addDays(60);
+            if (t.startsWith("3.1.4") || t.startsWith("3.1.5")) return e.addDays(-180);
+            return e;
+        };
+        s.computed = {
+            {"Due by", [due](const QVariantMap &p) {
+                 const QDate d = due(p);
+                 if (!d.isValid()) return QString("—");
+                 const QString t = str(p, "diq_type");
+                 return (t.startsWith("3.1.2") || t.startsWith("3.1.6") || t.startsWith("3.1.7") || t.startsWith("3.1.3"))
+                        ? QString("As soon as possible (%1)").arg(iso(d)) : iso(d); },
+             [due](const QVariantMap &p) {
+                 return str(p, "submitted").isEmpty() && overdue(due(p)); }},
         };
     }
     else if (key == "csa_special_report") {
         s.agreement = "CSA"; s.code = "2.6"; s.title = "Special Reports";
-        s.legalRef = "INFCIRC/153 para. 68";
-        s.description = "Report without delay any unusual incident or circumstance that leads to a loss of "
-                        "nuclear material beyond specified limits, or an unexpected change in containment.";
+        s.legalRef = "INFCIRC/153 paras. 68, 97; SA Codes 3.5.1, 3.5.3";
+        s.description = "Report within 72 hours any unusual incident or circumstance that leads to a loss of "
+                        "nuclear material beyond specified limits, an unexpected change in containment that makes "
+                        "unauthorised removal possible, or a loss or significant delay during an international transfer.";
         s.fields = {
             F("incident_date", "Incident date", FieldType::Date, true),
             F("report_date", "Reported to IAEA on", FieldType::Date),
             F("mba", "MBA", FieldType::MBA),
             F("report_type", "Report type", FieldType::Choice, true, true,
               {"Para. 68(a) — loss exceeding limits", "Para. 68(b) — unexpected change in containment",
+               "Para. 97 — loss or significant delay during international transfer",
+               "Seizure / material out of regulatory control",
                "Unusual incident or circumstance", "Other"}),
             F("element", "Element", FieldType::Element),
             F("weight", "Quantity involved (g)", FieldType::Decimal),
+            F("itdb", "ITDB / police reference", FieldType::Text, false, false),
             F("status", "Status", FieldType::Choice, true, true, {"Draft", "Submitted", "Closed"}),
             F("reference", "Reference", FieldType::Text),
             F("description", "Description of the incident", FieldType::MultiLine, true, false),
             F("actions", "Corrective actions taken", FieldType::MultiLine, false, false),
         };
         s.computed = {
-            {"Reporting delay", [](const QVariantMap &p) {
+            {"72-hour check", [](const QVariantMap &p) {
                  const QDate i = dateOf(p, "incident_date"), r = dateOf(p, "report_date");
-                 if (!r.isValid()) return QString("Not reported");
-                 return QString("%1 days").arg(i.isValid() ? i.daysTo(r) : 0); },
-             [](const QVariantMap &p) { return !dateOf(p, "report_date").isValid(); }},
+                 if (!r.isValid()) return QString("Not reported — due %1").arg(iso(i.addDays(3)));
+                 const qint64 d = i.isValid() ? i.daysTo(r) : 0;
+                 return d <= 3 ? QString("Within 72 h (%1 days)").arg(d) : QString("%1 days — late").arg(d); },
+             [](const QVariantMap &p) {
+                 const QDate i = dateOf(p, "incident_date"), r = dateOf(p, "report_date");
+                 return r.isValid() ? (i.isValid() && i.daysTo(r) > 3) : overdue(i.addDays(3)); }},
         };
     }
     else if (key == "csa_srd") {
         s.agreement = "CSA"; s.code = "2.7"; s.title = "Shipper/Receiver Differences";
-        s.legalRef = "INFCIRC/153 paras. 30, 58, 65";
+        s.legalRef = "INFCIRC/153 paras. 30, 58, 65, 67(d)";
         s.description = "Compare the shipper's declared value with the receiver's measurement. A "
                         "difference larger than three times the combined uncertainty is significant.";
         s.fields = {
@@ -321,56 +915,115 @@ ModuleSpec spec(const QString &key) {
     }
     else if (key == "csa_transfer") {
         s.agreement = "CSA"; s.code = "2.8"; s.title = "International Transfer Notifications";
-        s.legalRef = "INFCIRC/153 paras. 91–97";
-        s.description = "Advance notification of exports and imports. Notification is required when a "
-                        "transfer exceeds one effective kilogram (para. 104).";
+        s.legalRef = "INFCIRC/153 paras. 12, 91–97; SA Codes 3.6.1–3.6.5";
+        s.description = "Advance notification of exports and imports above one effective kilogram — or "
+                        "successive shipments to or from the same State within three months that together exceed "
+                        "it. Exports: at least two weeks before the material is prepared for shipping. Imports: "
+                        "before the State assumes responsibility. Exports to a State where the material is not "
+                        "under safeguards need the recipient's confirmation within three months.";
         s.fields = {
             F("direction", "Direction", FieldType::Choice, true, true, {"Export", "Import"}),
             F("counterpart_state", "Counterpart State", FieldType::Country, true),
             F("counterpart_facility", "Counterpart facility", FieldType::Text),
             F("mba", "Local MBA", FieldType::MBA),
+            F("prep_date", "Preparation for shipping (export)", FieldType::Date, false, false),
+            F("prep_location", "Where prepared for shipping", FieldType::Text, false, false),
+            F("ship_date", "Dispatch (export) / arrival (import)", FieldType::Date, true),
+            F("responsibility_point", "Point of transfer of responsibility", FieldType::Text, false, false),
+            F("responsibility_date", "Date responsibility transfers", FieldType::Date, false, false),
+            F("unpack_date", "Planned unpacking (import)", FieldType::Date, false, false),
             F("notified", "Notified to IAEA on", FieldType::Date),
-            F("ship_date", "Shipping / arrival date", FieldType::Date, true),
             F("element", "Element", FieldType::Element, true),
             F("weight", "Element weight (g)", FieldType::Decimal, true),
             F("fissile", "Fissile isotope weight (g)", FieldType::Decimal),
             F("enrichment", "Enrichment (wt% U-235)", FieldType::Decimal, false, true, {}, QString(), 4),
             F("form", "Chemical / physical form", FieldType::Text),
             F("items", "No. of items", FieldType::Integer),
+            F("confirmation", "Recipient confirmation received", FieldType::Date, false, false),
             F("status", "Status", FieldType::Choice, true, true,
               {"Draft", "Notified", "Shipped / received", "Confirmed", "Cancelled"}),
             F("reference", "Reference", FieldType::Text),
             F("notes", "Packaging and remarks", FieldType::MultiLine, false, false),
         };
+        auto aggregate = [](const QVariantMap &p) {
+            const QDate d = dateOf(p, "ship_date");
+            double total = 0;
+            for (const SafeguardsRecord &r : DatabaseManager::instance().getRecords("csa_transfer")) {
+                const QVariantMap &o = r.payload;
+                if (str(o, "direction") != str(p, "direction") || str(o, "counterpart_state") != str(p, "counterpart_state")
+                    || str(o, "status") == "Cancelled") continue;
+                const QDate od = dateOf(o, "ship_date");
+                if (d.isValid() && od.isValid() && qAbs(od.daysTo(d)) > 92) continue;
+                total += effectiveKilograms(elementCode(o), num(o, "weight"), num(o, "enrichment"));
+            }
+            return qMax(total, effectiveKilograms(elementCode(p), num(p, "weight"), num(p, "enrichment")));
+        };
+        auto due = [](const QVariantMap &p) -> QDate {
+            if (str(p, "direction") == "Export") {
+                const QDate prep = dateOf(p, "prep_date");
+                return (prep.isValid() ? prep : dateOf(p, "ship_date")).addDays(-14);
+            }
+            const QDate resp = dateOf(p, "responsibility_date");
+            return resp.isValid() ? resp : dateOf(p, "ship_date");
+        };
         s.computed = {
             {"Effective kg", [](const QVariantMap &p) {
                  return fmt(effectiveKilograms(elementCode(p), num(p, "weight"), num(p, "enrichment")), 5); },
              nullptr},
-            {"Advance notice", [](const QVariantMap &p) {
-                 const double ekg = effectiveKilograms(elementCode(p), num(p, "weight"), num(p, "enrichment"));
-                 const QDate n = dateOf(p, "notified"), d = dateOf(p, "ship_date");
+            {"Advance notice", [aggregate, due](const QVariantMap &p) {
+                 const double ekg = aggregate(p);
+                 const QDate n = dateOf(p, "notified"), d = due(p);
                  if (ekg <= 1.0) return QString("Not required (≤ 1 ekg)");
-                 if (!n.isValid()) return QString("Required — not notified");
-                 return QString("%1 days before transfer").arg(d.isValid() ? n.daysTo(d) : 0); },
+                 if (!n.isValid()) return QString("Required by %1 (%2 ekg in 3 months)").arg(iso(d), fmt(ekg, 3));
+                 return n <= d ? QString("On time (%1 days before)").arg(n.daysTo(dateOf(p, "ship_date")))
+                               : QString("Late (%1 days)").arg(d.daysTo(n)); },
+             [aggregate, due](const QVariantMap &p) {
+                 if (str(p, "status") == "Cancelled" || aggregate(p) <= 1.0) return false;
+                 const QDate n = dateOf(p, "notified"), d = due(p);
+                 return n.isValid() ? n > d : overdue(d); }},
+            {"Recipient confirmation", [](const QVariantMap &p) {
+                 if (str(p, "direction") != "Export" || !ModuleCatalog::isNuclearWeaponState(str(p, "counterpart_state")))
+                     return QString("—");
+                 if (!str(p, "confirmation").isEmpty()) return QString("Received");
+                 const QDate base = dateOf(p, "responsibility_date").isValid() ? dateOf(p, "responsibility_date")
+                                                                                : dateOf(p, "ship_date");
+                 return QString("Due %1 (para. 94)").arg(iso(base.addMonths(3))); },
              [](const QVariantMap &p) {
-                 const double ekg = effectiveKilograms(elementCode(p), num(p, "weight"), num(p, "enrichment"));
-                 const QDate n = dateOf(p, "notified"), d = dateOf(p, "ship_date");
-                 return ekg > 1.0 && (!n.isValid() || (d.isValid() && n > d)); }},
+                 if (str(p, "direction") != "Export" || !ModuleCatalog::isNuclearWeaponState(str(p, "counterpart_state"))
+                     || !str(p, "confirmation").isEmpty() || str(p, "status") == "Cancelled") return false;
+                 const QDate base = dateOf(p, "responsibility_date").isValid() ? dateOf(p, "responsibility_date")
+                                                                                : dateOf(p, "ship_date");
+                 return overdue(base.addMonths(3)); }},
         };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            if (elementCode(p) == "E" && num(p, "enrichment") <= 0) w << "Enriched uranium needs the enrichment.";
+            if (str(p, "direction") == "Export" && str(p, "prep_date").isEmpty())
+                w << "Para. 92(c) asks for the date and place the material is prepared for shipping.";
+            if (str(p, "direction") == "Import" && str(p, "unpack_date").isEmpty())
+                w << "Para. 95(c) asks for the date the material is to be unpacked.";
+            return w;
+        };
+    }
+    else if (key == "csa_correspondence") {
+        s = correspondenceSpec(key, "CSA", "2.10");
     }
 
     // ─────────────────────────────── AP ────────────────────────────────────
     else if (key == "ap_rd") {
         s.agreement = "AP"; s.code = "3.1"; s.title = "Fuel-Cycle Research & Development";
         s.legalRef = "INFCIRC/540 Art. 2.a.(i), 2.a.(ii), 2.b.(i)";
-        s.description = "Nuclear fuel-cycle-related research and development activities not involving "
-                        "nuclear material, and agreed operational activities at facilities and LOFs.";
+        s.description = "Nuclear fuel-cycle-related R&D not involving nuclear material: a general description, "
+                        "its objective, who carries it out and where. Make one entry per organisation and "
+                        "location, including locations in other States. 2.a.(ii) information is declared only "
+                        "when the IAEA has asked for it.";
         s.fields = {
             F("article", "Article", FieldType::Choice, true, true,
               {"2.a.(i) — funded, authorised or controlled by the State",
                "2.b.(i) — not funded, authorised or controlled by the State",
                "2.a.(ii) — operational activities at facilities / LOFs (as agreed)"}),
             F("location", "Location", FieldType::Text, true),
+            F("country", "State where carried out (if abroad)", FieldType::Country, false, false),
             F("organisation", "Organisation", FieldType::Text, true),
             F("activity", "Fuel-cycle area", FieldType::EditableChoice, true, true, fuelCycleActivities()),
             F("funding", "Funding / authorising body", FieldType::Text),
@@ -378,30 +1031,49 @@ ModuleSpec spec(const QString &key) {
             F("end", "End date", FieldType::Date),
             F("year", "Declaration year", FieldType::Integer, true),
             F("status", "Status", FieldType::Choice, true, true, kStatusDeclaration),
-            F("description", "General description of the activity", FieldType::MultiLine, true, false),
+            F("description", "General description and objective of the activity", FieldType::MultiLine, true, false),
+        };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            if (str(p, "article").startsWith("2.b.(i)") && !str(p, "activity").contains("Enrichment")
+                && !str(p, "activity").contains("Reprocessing") && !str(p, "activity").contains("waste"))
+                w << "Art. 2.b.(i) covers enrichment, reprocessing and the processing of Pu/HEU/U-233 waste only.";
+            return w;
         };
     }
     else if (key == "ap_site") {
-        s.agreement = "AP"; s.code = "3.2"; s.title = "Site Description";
-        s.legalRef = "INFCIRC/540 Art. 2.a.(iii)";
-        s.description = "General description of each building on each site, including its use and, if "
-                        "not apparent from that description, its contents. Include a map of the site.";
+        s.agreement = "AP"; s.code = "3.2"; s.title = "Site Declarations";
+        s.legalRef = "INFCIRC/540 Arts. 2.a.(iii), 3.b, 18.b";
+        s.description = "Every building on the site of each facility and of each LOF (except locations holding "
+                        "only exempted material): its use and, if not apparent, its contents, with an annotated "
+                        "site map. Declarations continue until the IAEA confirms decommissioning.";
         s.fields = {
             F("site", "Site", FieldType::Text, true),
             F("facility", "Facility / LOF", FieldType::Facility),
-            F("building", "Building identifier", FieldType::Text, true),
-            F("map_ref", "Map reference", FieldType::Text),
-            F("size", "Approximate size (m²)", FieldType::Decimal, false, true, {}, QString(), 0),
+            F("building", "Building identifier (as on the map)", FieldType::Text, true),
+            F("map_ref", "Site map reference", FieldType::Text),
+            F("floors", "Number of floors", FieldType::Integer),
+            F("size", "Floor area (m²)", FieldType::Decimal, false, true, {}, QString(), 0),
+            F("change", "Change since last declaration", FieldType::Choice, false, true,
+              {"New", "Changed", "No change", "Removed / demolished"}),
             F("year", "Declaration year", FieldType::Integer, true),
             F("status", "Status", FieldType::Choice, true, true,
               {"Draft", "Declared", "Updated", "Decommissioned", "Withdrawn"}),
             F("use", "Use and contents", FieldType::MultiLine, true, false),
+            F("history", "Historical use of nuclear material (optional)", FieldType::MultiLine, false, false),
+        };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            if (str(p, "map_ref").isEmpty()) w << "Every building should be identified on the site map (map reference).";
+            return w;
         };
     }
     else if (key == "ap_manufacturing") {
         s.agreement = "AP"; s.code = "3.3"; s.title = "Annex I Manufacturing Activities";
         s.legalRef = "INFCIRC/540 Art. 2.a.(iv), Annex I";
-        s.description = "Scale of operations for each location engaged in the activities specified in Annex I.";
+        s.description = "Scale of operations for each location engaged in an Annex I activity. In the initial "
+                        "declaration give the production of the previous 12 months, or the capacity and how far "
+                        "it is used. When a location stops, submit a final declaration.";
         s.fields = {
             F("activity", "Annex I activity", FieldType::Choice, true, true,
               {"(i) Centrifuge rotor tubes or assembly of gas centrifuges",
@@ -420,9 +1092,13 @@ ModuleSpec spec(const QString &key) {
                "(xiv) Irradiated fuel element chopping machines",
                "(xv) Hot cells"}),
             F("location", "Location", FieldType::Text, true),
+            F("site_code", "Facility / LOF code (if on a site)", FieldType::Facility, false, false),
             F("company", "Company / operator", FieldType::Text, true),
+            F("scale_basis", "Scale given as", FieldType::Choice, false, true,
+              {"Production in the previous 12 months", "Capacity and typical utilisation"}),
             F("scale", "Scale of operations", FieldType::Text, true, true, {}, "e.g. 200 units per year"),
-            F("status", "Operational status", FieldType::Choice, true, true, {"Operating", "Planned", "Ceased"}),
+            F("status", "Operational status", FieldType::Choice, true, true,
+              {"Operating", "Planned", "Ceased — final declaration"}),
             F("year", "Declaration year", FieldType::Integer, true),
             F("notes", "Remarks", FieldType::MultiLine, false, false),
         };
@@ -430,61 +1106,134 @@ ModuleSpec spec(const QString &key) {
     else if (key == "ap_mines") {
         s.agreement = "AP"; s.code = "3.4"; s.title = "Uranium & Thorium Mines and Concentration Plants";
         s.legalRef = "INFCIRC/540 Art. 2.a.(v)";
-        s.description = "Location, operational status and estimated annual production capacity of mines "
-                        "and concentration plants; current annual production on request.";
+        s.description = "Location, operational status and estimated annual production capacity of uranium mines "
+                        "and uranium and thorium concentration plants (including by-product production); the "
+                        "annual production of the State as a whole. Closed mines are declared with capacity zero. "
+                        "The production of an individual mine is given within 60 days of an IAEA request.";
         s.fields = {
             F("name", "Mine / plant", FieldType::Text, true),
             F("plant_type", "Type", FieldType::Choice, true, true,
-              {"Uranium mine", "Thorium mine", "Uranium concentration plant", "Thorium concentration plant"}),
+              {"Uranium mine", "Uranium concentration plant", "Thorium concentration plant",
+               "By-product recovery (e.g. phosphate, copper, gold)"}),
             F("location", "Location", FieldType::Text, true),
+            F("coordinates", "Geographical coordinates", FieldType::Text, false, false),
+            F("site_code", "Facility / LOF code (if on a site)", FieldType::Facility, false, false),
             F("status", "Operational status", FieldType::Choice, true, true,
               {"Operating", "Under development", "Standby", "Closed", "Decommissioned"}),
             F("capacity", "Est. annual capacity (t)", FieldType::Decimal, false, true, {}, QString(), 2),
             F("production", "Current annual production (t)", FieldType::Decimal, false, true, {}, QString(), 2),
+            F("request_date", "IAEA request for this mine's production", FieldType::Date, false, false),
+            F("responded", "Production provided on", FieldType::Date, false, false),
             F("year", "Declaration year", FieldType::Integer, true),
             F("notes", "Remarks", FieldType::MultiLine, false, false),
         };
+        s.computed = {
+            {"Production request", [](const QVariantMap &p) {
+                 const QDate r = dateOf(p, "request_date");
+                 if (!r.isValid()) return QString("—");
+                 if (!str(p, "responded").isEmpty()) return QString("Answered");
+                 return QString("Answer by %1").arg(iso(r.addDays(60))); },
+             [](const QVariantMap &p) {
+                 return str(p, "responded").isEmpty() && overdue(dateOf(p, "request_date").addDays(60)); }},
+        };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            if ((str(p, "status") == "Closed" || str(p, "status") == "Decommissioned") && num(p, "capacity") > 0)
+                w << "Permanently closed mines are declared with a production capacity of zero.";
+            return w;
+        };
     }
     else if (key == "ap_source_material") {
-        s.agreement = "AP"; s.code = "3.5"; s.title = "Source Material";
-        s.legalRef = "INFCIRC/540 Art. 2.a.(vi)";
+        s.agreement = "AP"; s.code = "3.5"; s.title = "Pre-34(c) Source Material";
+        s.legalRef = "INFCIRC/540 Art. 2.a.(vi)(a)–(c), Art. 3.a, 3.b, 3.c";
         s.description = "Source material that has not reached the composition and purity suitable for fuel "
-                        "fabrication or isotopic enrichment: holdings, exports and imports.";
+                        "fabrication or enrichment. (a) Holdings above 10 t U or 20 t Th at a location — or above "
+                        "1 t at a location when the State total exceeds those amounts. (b) Exports and (c) imports "
+                        "for specifically non-nuclear purposes above 10 t U / 20 t Th, alone or in total for the "
+                        "year. Estimates are acceptable; material in its non-nuclear end-use form is not declared.";
         s.fields = {
             F("category", "Declaration", FieldType::Choice, true, true,
-              {"(a) Holdings at a location", "(b) Export", "(c) Import"}),
-            F("location", "Location / counterpart State", FieldType::Text, true),
+              {"(a) Holdings at a location", "(b) Export for non-nuclear purposes", "(c) Import for non-nuclear purposes"}),
+            F("location", "Location (holder or current location)", FieldType::Text, true),
+            F("country", "Destination / origin State", FieldType::Country),
             F("element", "Element", FieldType::Choice, true, true, {"U — Uranium", "T — Thorium"}),
-            F("composition", "Chemical composition", FieldType::Text, false, true, {}, "e.g. U3O8 (yellowcake)"),
-            F("quantity", "Quantity (t)", FieldType::Decimal, true, true, {}, QString(), 3),
-            F("use", "Use or intended use", FieldType::Text),
+            F("composition", "Chemical composition", FieldType::EditableChoice, false, true, compoundOptions()),
+            F("quantity", "Quantity of element (t)", FieldType::Decimal, true, true, {}, QString(), 3),
+            F("use", "Use or intended use", FieldType::EditableChoice, false, true,
+              {"Nuclear", "Non-nuclear — ceramics / glass", "Non-nuclear — catalysts / chemicals",
+               "Non-nuclear — shielding / counterweights", "Non-nuclear — other"}),
+            F("end_use", "In non-nuclear end-use form", FieldType::Choice, false, true, {"No", "Yes"}),
             F("date", "Transfer date", FieldType::Date),
             F("year", "Declaration year", FieldType::Integer, true),
             F("notes", "Remarks", FieldType::MultiLine, false, false),
         };
         s.computed = {
-            {"Threshold", [](const QVariantMap &p) {
+            {"Declarable", [](const QVariantMap &p) {
                  const bool th = elementCode(p) == "T";
                  const double limit = th ? 20.0 : 10.0;
-                 return num(p, "quantity") > limit
-                     ? QString("Above %1 t — declarable").arg(limit)
-                     : QString("Below %1 t").arg(limit); }, nullptr},
+                 const QString cat = str(p, "category").left(3);
+                 if (str(p, "end_use") == "Yes") return QString("No — in end-use form");
+                 const int year = p.value("year").toInt();
+                 if (cat == "(a)") {
+                     if (num(p, "quantity") > limit) return QString("Yes — above %1 t at the location").arg(limit);
+                     if (num(p, "quantity") <= 1.0) return QString("No — 1 t or less");
+                     double total = 0;
+                     for (const SafeguardsRecord &r : DatabaseManager::instance().getRecords("ap_source_material")) {
+                         const QVariantMap &o = r.payload;
+                         if (str(o, "category").left(3) == "(a)" && elementCode(o) == elementCode(p)
+                             && o.value("year").toInt() == year && str(o, "end_use") != "Yes" && num(o, "quantity") > 1.0)
+                             total += num(o, "quantity");
+                     }
+                     return total > limit ? QString("Yes — State total %1 t").arg(fmt(total, 1))
+                                          : QString("No — State total %1 t").arg(fmt(total, 1));
+                 }
+                 double total = 0;
+                 for (const SafeguardsRecord &r : DatabaseManager::instance().getRecords("ap_source_material")) {
+                     const QVariantMap &o = r.payload;
+                     if (str(o, "category").left(3) != cat || elementCode(o) != elementCode(p)) continue;
+                     const QDate od = dateOf(o, "date");
+                     if ((od.isValid() ? od.year() : o.value("year").toInt()) != (dateOf(p, "date").isValid() ? dateOf(p, "date").year() : year))
+                         continue;
+                     if (cat == "(b)" && str(o, "country") != str(p, "country")) continue;
+                     total += num(o, "quantity");
+                 }
+                 if (num(p, "quantity") > limit) return QString("Yes — above %1 t").arg(limit);
+                 return total > limit ? QString("Yes — %1 t in the year").arg(fmt(total, 1))
+                                      : QString("No — %1 t in the year").arg(fmt(total, 1)); },
+             nullptr},
+        };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            if (str(p, "category").left(3) != "(a)" && str(p, "country").isEmpty())
+                w << "Enter the destination (export) or origin (import) State.";
+            if (str(p, "category").left(3) != "(a)" && str(p, "use") == "Nuclear")
+                w << "Exports and imports for nuclear purposes are reported under the CSA (para. 34), not Art. 2.a.(vi)(b)/(c).";
+            return w;
         };
     }
     else if (key == "ap_exempted") {
-        s.agreement = "AP"; s.code = "3.6"; s.title = "Exempted and Terminated Material";
-        s.legalRef = "INFCIRC/540 Art. 2.a.(vii)";
-        s.description = "Quantities, uses and locations of nuclear material exempted from safeguards under "
-                        "INFCIRC/153 para. 37, or under para. 36(b) but not yet in a non-nuclear end-use form.";
+        s.agreement = "AP"; s.code = "3.6"; s.title = "Exempted Material";
+        s.legalRef = "INFCIRC/540 Art. 2.a.(vii), Art. 3.a, 3.b";
+        s.description = "(a) All material exempted under INFCIRC/153 para. 37. (b) Material exempted under "
+                        "para. 36(b) that is not yet in its non-nuclear end-use form and exceeds the para. 37 "
+                        "quantities. Estimates are acceptable.";
         s.fields = {
             F("basis", "Basis", FieldType::Choice, true, true,
               {"(a) Exempted — para. 37", "(b) Exempted — para. 36(b), not yet in non-nuclear end-use form"}),
             F("location", "Location", FieldType::Text, true),
             F("element", "Element", FieldType::Element, true),
             F("weight", "Quantity (kg)", FieldType::Decimal, true),
+            F("enrichment", "Enrichment (%)", FieldType::Decimal, false, true, {}, QString(), 4),
             F("use", "Use", FieldType::Text),
             F("year", "Declaration year", FieldType::Integer, true),
             F("notes", "Remarks", FieldType::MultiLine, false, false),
+        };
+        s.computed = {
+            {"Declarable", [](const QVariantMap &p) {
+                 if (str(p, "basis").startsWith("(a)")) return QString("Yes — para. 37");
+                 return exceedsPara37(elementCode(p), num(p, "weight"), num(p, "enrichment"))
+                        ? QString("Yes — exceeds para. 37 quantity") : QString("No — below para. 37 quantity"); },
+             nullptr},
         };
     }
     else if (key == "ap_waste") {
@@ -492,7 +1241,7 @@ ModuleSpec spec(const QString &key) {
         s.legalRef = "INFCIRC/540 Art. 2.a.(viii), Art. 3.e";
         s.description = "Location or further processing of intermediate or high-level waste containing "
                         "plutonium, HEU or U-233 on which safeguards have been terminated. Planned "
-                        "processing must be declared 180 days in advance.";
+                        "processing must be declared 180 days in advance; changes of location by 15 May.";
         s.fields = {
             F("location", "Location", FieldType::Text, true),
             F("waste_type", "Waste type", FieldType::Choice, true, true, {"Intermediate-level waste", "High-level waste"}),
@@ -516,9 +1265,10 @@ ModuleSpec spec(const QString &key) {
     }
     else if (key == "ap_annex2_exports") {
         s.agreement = "AP"; s.code = "3.8"; s.title = "Annex II Equipment and Material";
-        s.legalRef = "INFCIRC/540 Art. 2.a.(ix), Art. 3.d, Annex II";
-        s.description = "Exports of specified equipment and non-nuclear material (declared within 60 days "
-                        "of the end of each quarter) and, on request, confirmation of imports.";
+        s.legalRef = "INFCIRC/540 Art. 2.a.(ix), Art. 3.d, 3.g, Annex II";
+        s.description = "(a) Each export of Annex II equipment and non-nuclear material: identity, quantity, "
+                        "location of intended use in the receiving State and date — within 60 days of the end of "
+                        "each quarter. (b) Confirmation of an import, within 60 days of an IAEA request.";
         s.fields = {
             F("category", "Declaration", FieldType::Choice, true, true,
               {"(a) Export", "(b) Import (on IAEA request)"}),
@@ -531,52 +1281,76 @@ ModuleSpec spec(const QString &key) {
             F("description", "Item description", FieldType::Text, true),
             F("quantity", "Quantity", FieldType::Text),
             F("state", "Recipient / supplier State", FieldType::Country, true),
-            F("end_user", "End user / location", FieldType::Text),
-            F("date", "Export / import date", FieldType::Date, true),
+            F("end_user", "Location of intended use", FieldType::Text),
+            F("date", "Export / import date (or expected)", FieldType::Date, true),
+            F("request_date", "IAEA request date (imports)", FieldType::Date, false, false),
             F("licence", "Licence reference", FieldType::Text),
             F("status", "Status", FieldType::Choice, true, true, {"Draft", "Declared"}),
             F("notes", "Remarks", FieldType::MultiLine, false, false),
+        };
+        auto due = [](const QVariantMap &p) -> QDate {
+            if (str(p, "category").startsWith("(b)")) {
+                const QDate r = dateOf(p, "request_date");
+                return r.isValid() ? r.addDays(60) : QDate();
+            }
+            const QDate d = dateOf(p, "date");
+            if (!d.isValid()) return QDate();
+            const int q = (d.month() - 1) / 3;
+            return QDate(d.year(), q * 3 + 3, 1).addMonths(1).addDays(-1).addDays(60);
         };
         s.computed = {
             {"Quarter", [](const QVariantMap &p) {
                  const QDate d = dateOf(p, "date");
                  return d.isValid() ? QString("%1-Q%2").arg(d.year()).arg((d.month() - 1) / 3 + 1) : QString("—"); },
              nullptr},
-            {"Declare by", [](const QVariantMap &p) {
-                 const QDate d = dateOf(p, "date");
-                 if (!d.isValid()) return QString("—");
-                 const int q = (d.month() - 1) / 3;
-                 const QDate qEnd = QDate(d.year(), q * 3 + 3, 1).addMonths(1).addDays(-1);
-                 return qEnd.addDays(60).toString("yyyy-MM-dd"); },
-             [](const QVariantMap &p) {
-                 const QDate d = dateOf(p, "date");
-                 if (!d.isValid() || p.value("status").toString() == "Declared"
-                     || !p.value("category").toString().startsWith("(a)")) return false;
-                 const int q = (d.month() - 1) / 3;
-                 const QDate qEnd = QDate(d.year(), q * 3 + 3, 1).addMonths(1).addDays(-1);
-                 return QDate::currentDate() > qEnd.addDays(60); }},
+            {"Declare by", [due](const QVariantMap &p) {
+                 const QDate d = due(p);
+                 if (!d.isValid()) return str(p, "category").startsWith("(b)") ? QString("On request") : QString("—");
+                 return d.toString("yyyy-MM-dd"); },
+             [due](const QVariantMap &p) {
+                 return p.value("status").toString() != "Declared" && overdue(due(p)); }},
+        };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            if (str(p, "category").startsWith("(a)") && str(p, "end_user").isEmpty())
+                w << "Art. 2.a.(ix)(a) asks for the location of intended use in the receiving State.";
+            return w;
         };
     }
     else if (key == "ap_plans") {
         s.agreement = "AP"; s.code = "3.9"; s.title = "Ten-Year Fuel-Cycle Plans";
         s.legalRef = "INFCIRC/540 Art. 2.a.(x)";
-        s.description = "General plans for the succeeding ten-year period relevant to the development of the "
-                        "nuclear fuel cycle (including planned R&D), when approved by the appropriate authorities.";
+        s.description = "General plans for the succeeding ten years relevant to the development of the nuclear "
+                        "fuel cycle (including planned R&D), once approved by the appropriate authorities. One entry "
+                        "may cover exploration in general; give individual entries from the feasibility study on, "
+                        "and keep cancelled projects on record.";
         s.fields = {
             F("period", "Plan period", FieldType::Text, true, true, {}, "e.g. 2027–2036"),
-            F("area", "Fuel-cycle area", FieldType::EditableChoice, true, true, fuelCycleActivities()),
+            F("area", "Fuel-cycle area", FieldType::EditableChoice, true, true,
+              QStringList{"Uranium / thorium exploration", "Mining and milling"} + fuelCycleActivities()),
+            F("stage", "Stage", FieldType::Choice, false, true,
+              {"Exploration (general)", "Feasibility study", "Approved project", "Under construction",
+               "Operational", "Cancelled"}),
             F("approved_by", "Approved by", FieldType::Text),
             F("approval_date", "Approval date", FieldType::Date),
             F("year", "Declaration year", FieldType::Integer, true),
             F("status", "Status", FieldType::Choice, true, true, kStatusDeclaration),
             F("description", "Plan description", FieldType::MultiLine, true, false),
         };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            if (str(p, "stage") == "Operational")
+                w << "An operational mine or plant is declared under 3.4 (Art. 2.a.(v)) or as a site; keep this entry "
+                     "only for the record.";
+            return w;
+        };
     }
     else if (key == "ap_complementary_access") {
         s.agreement = "AP"; s.code = "3.10"; s.title = "Complementary Access Log";
-        s.legalRef = "INFCIRC/540 Arts. 4–6";
-        s.description = "IAEA complementary access visits: purpose, notice given, activities carried out, "
-                        "findings and follow-up. Advance notice is normally at least 24 hours.";
+        s.legalRef = "INFCIRC/540 Arts. 4–6, 10.a";
+        s.description = "IAEA complementary access: purpose, notice given, activities carried out, findings and "
+                        "follow-up. Notice is at least 24 hours (Art. 4.b.(i)), or at least 2 hours for a place on a "
+                        "site during an inspection or DIV (Art. 4.b.(ii)).";
         s.fields = {
             F("date", "Access date", FieldType::Date, true),
             F("location", "Location / site", FieldType::Text, true),
@@ -584,21 +1358,95 @@ ModuleSpec spec(const QString &key) {
               {"Art. 4.a.(i) — absence of undeclared material and activities",
                "Art. 4.a.(ii) — resolve a question or inconsistency",
                "Art. 4.a.(iii) — confirm decommissioned status"}),
-            F("notice_hours", "Advance notice (hours)", FieldType::Integer),
+            F("notice_basis", "Notice", FieldType::Choice, false, true,
+              {"Art. 4.b.(i) — at least 24 hours", "Art. 4.b.(ii) — at least 2 hours (site, with inspection / DIV)"}),
+            F("notice_hours", "Advance notice given (hours)", FieldType::Integer),
             F("inspectors", "IAEA inspectors", FieldType::Text),
             F("escorts", "State / operator escorts", FieldType::Text),
             F("status", "Status", FieldType::Choice, true, true, {"Open", "Follow-up pending", "Closed"}),
             F("activities", "Activities performed (Art. 6)", FieldType::MultiLine, false, false),
-            F("findings", "Findings", FieldType::MultiLine, false, false),
+            F("findings", "Findings (Art. 10.a letter)", FieldType::MultiLine, false, false),
             F("follow_up", "Follow-up actions", FieldType::MultiLine, false, false),
         };
         s.computed = {
             {"Notice check", [](const QVariantMap &p) {
                  if (p.value("notice_hours").toString().isEmpty()) return QString("—");
-                 return p.value("notice_hours").toInt() < 24 ? QString("Less than 24 h")
-                                                             : QString("OK"); },
+                 const int minimum = str(p, "notice_basis").contains("4.b.(ii)") ? 2 : 24;
+                 return p.value("notice_hours").toInt() < minimum ? QString("Less than %1 h").arg(minimum)
+                                                                  : QString("OK"); },
              [](const QVariantMap &p) {
-                 return !p.value("notice_hours").toString().isEmpty() && p.value("notice_hours").toInt() < 24; }},
+                 const int minimum = str(p, "notice_basis").contains("4.b.(ii)") ? 2 : 24;
+                 return !p.value("notice_hours").toString().isEmpty() && p.value("notice_hours").toInt() < minimum; }},
+        };
+    }
+    else if (key == "ap_correspondence") {
+        s = correspondenceSpec(key, "AP", "3.11");
+    }
+    else if (key == "ap_checklist") {
+        s.agreement = "AP"; s.code = "3.12"; s.title = "Declaration Checklist";
+        s.legalRef = "INFCIRC/540 Arts. 2–3; IAEA Services Series 21 §6.6";
+        s.description = "One line per article for each initial or annual declaration. Every article is answered: "
+                        "updated information, \"no change\" or \"nothing to declare\". AIR counts the register "
+                        "lines for the year and flags answers that do not match them.";
+        s.fields = {
+            F("year", "Declaration year", FieldType::Integer, true),
+            F("declaration", "Declaration", FieldType::Choice, true, true,
+              {"Initial declaration (180 days)", "Annual update (15 May)", "Quarterly — Annex II exports"}),
+            F("article", "Article", FieldType::Choice, true, true,
+              {"2.a.(i) — R&D funded or controlled by the State", "2.b.(i) — other enrichment / reprocessing R&D",
+               "2.a.(ii) — operational activities (on IAEA request)", "2.a.(iii) — sites",
+               "2.a.(iv) — Annex I activities", "2.a.(v) — mines and concentration plants",
+               "2.a.(vi)(a) — pre-34(c) holdings", "2.a.(vi)(b) — pre-34(c) exports (non-nuclear)",
+               "2.a.(vi)(c) — pre-34(c) imports (non-nuclear)", "2.a.(vii) — exempted material",
+               "2.a.(viii) — Pu/HEU/U-233 waste", "2.a.(ix)(a) — Annex II exports",
+               "2.a.(x) — ten-year plans"}),
+            F("answer", "Answer", FieldType::Choice, true, true,
+              {"Updated information", "No change", "Nothing to declare", "Not applicable (no IAEA request)"}),
+            F("submitted", "Submitted on", FieldType::Date),
+            F("reference", "Reference", FieldType::Text),
+            F("notes", "Remarks", FieldType::MultiLine, false, false),
+        };
+        auto lines = [](const QVariantMap &p) -> int {
+            const QString a = str(p, "article");
+            const int year = p.value("year").toInt();
+            QString module, match, field;
+            if (a.startsWith("2.a.(i) "))        { module = "ap_rd"; field = "article"; match = "2.a.(i)"; }
+            else if (a.startsWith("2.b.(i)"))    { module = "ap_rd"; field = "article"; match = "2.b.(i)"; }
+            else if (a.startsWith("2.a.(ii)"))   { module = "ap_rd"; field = "article"; match = "2.a.(ii)"; }
+            else if (a.startsWith("2.a.(iii)"))  module = "ap_site";
+            else if (a.startsWith("2.a.(iv)"))   module = "ap_manufacturing";
+            else if (a.startsWith("2.a.(v) "))   module = "ap_mines";
+            else if (a.startsWith("2.a.(vi)(a)")) { module = "ap_source_material"; field = "category"; match = "(a)"; }
+            else if (a.startsWith("2.a.(vi)(b)")) { module = "ap_source_material"; field = "category"; match = "(b)"; }
+            else if (a.startsWith("2.a.(vi)(c)")) { module = "ap_source_material"; field = "category"; match = "(c)"; }
+            else if (a.startsWith("2.a.(vii)"))  module = "ap_exempted";
+            else if (a.startsWith("2.a.(viii)")) module = "ap_waste";
+            else if (a.startsWith("2.a.(ix)"))   { module = "ap_annex2_exports"; field = "category"; match = "(a)"; }
+            else if (a.startsWith("2.a.(x)"))    module = "ap_plans";
+            if (module.isEmpty()) return -1;
+            int n = 0;
+            for (const SafeguardsRecord &r : DatabaseManager::instance().getRecords(module)) {
+                const QVariantMap &o = r.payload;
+                if (!field.isEmpty() && !str(o, field).startsWith(match)) continue;
+                const int y = module == "ap_annex2_exports" ? dateOf(o, "date").year() : o.value("year").toInt();
+                if (y == year) ++n;
+            }
+            return n;
+        };
+        s.computed = {
+            {"Register lines", [lines](const QVariantMap &p) {
+                 const int n = lines(p);
+                 return n < 0 ? QString("—") : QString::number(n); }, nullptr},
+            {"Consistency", [lines](const QVariantMap &p) {
+                 const int n = lines(p);
+                 const QString a = str(p, "answer");
+                 if (a == "Nothing to declare" && n > 0) return QString("Register has %1 line(s)").arg(n);
+                 if (a == "Updated information" && n == 0) return QString("No register lines for the year");
+                 return QString("OK"); },
+             [lines](const QVariantMap &p) {
+                 const int n = lines(p);
+                 const QString a = str(p, "answer");
+                 return (a == "Nothing to declare" && n > 0) || (a == "Updated information" && n == 0); }},
         };
     }
     return s;

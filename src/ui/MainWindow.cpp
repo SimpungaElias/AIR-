@@ -19,6 +19,7 @@
 #include "views/AuditLogWidget.h"
 #include "views/SystemSettingsWidget.h"
 #include "views/TabbedPage.h"
+#include "views/RegulatorFormWidget.h"
 
 #include "dialogs/AIR_SplashScreen.h"
 #include "dialogs/ChangePasswordDialog.h"
@@ -88,10 +89,10 @@ void MainWindow::buildPages() {
 
     // ── SQP ────────────────────────────────────────────────────────────────
     sqpPages[0] = new SqpEligibilityWidget();
-    sqpPages[1] = record("sqp_initial_report");
-    sqpPages[2] = record("sqp_annual_report");
-    sqpPages[3] = record("sqp_facility_notice");
-    sqpPages[4] = record("sqp_exempted");
+    const QStringList sqpKeys = {"sqp_initial_report", "sqp_annual_report", "sqp_transfer_report",
+                                 "sqp_facility_notice", "sqp_exempted", "sqp_lof", "sqp_special_report",
+                                 "sqp_correspondence"};
+    for (int i = 0; i < sqpKeys.size(); ++i) sqpPages[i + 1] = record(sqpKeys[i]);
 
     // ── CSA ────────────────────────────────────────────────────────────────
     TabbedPage *registry = new TabbedPage();
@@ -117,15 +118,21 @@ void MainWindow::buildPages() {
     csaPages[6] = record("csa_srd");
     csaPages[7] = record("csa_transfer");
     glWidget = new GeneralLedgerWidget();  csaPages[8] = glWidget;
+    csaPages[9] = record("csa_correspondence");
 
     // ── AP ─────────────────────────────────────────────────────────────────
     const QStringList apKeys = {"ap_rd", "ap_site", "ap_manufacturing", "ap_mines", "ap_source_material",
                                 "ap_exempted", "ap_waste", "ap_annex2_exports", "ap_plans",
-                                "ap_complementary_access"};
+                                "ap_complementary_access", "ap_correspondence", "ap_checklist"};
     for (int i = 0; i < apKeys.size(); ++i) apPages[i] = record(apKeys[i]);
     DeclarationCalendarWidget *calendar = new DeclarationCalendarWidget();
-    apPages[10] = calendar;
+    apPages[12] = calendar;
     connect(calendar, &DeclarationCalendarWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
+
+    // ── Regulator (State Safeguards Inspector): Code 10 reports ────────────
+    regulatorPages[0] = new RegulatorFormWidget(Code10::Form::ICR);
+    regulatorPages[1] = new RegulatorFormWidget(Code10::Form::PIR);
+    regulatorPages[2] = new RegulatorFormWidget(Code10::Form::MBR);
 
     // ── Audit & Administration ─────────────────────────────────────────────
     auditPage = new AuditLogWidget();
@@ -138,6 +145,7 @@ void MainWindow::buildPages() {
     for (QWidget *p : sqpPages) { addPage(p); connectDataSignals(p); }
     for (QWidget *p : csaPages) { addPage(p); connectDataSignals(p); }
     for (QWidget *p : apPages)  { addPage(p); connectDataSignals(p); }
+    for (QWidget *p : regulatorPages) addPage(p);
     for (QWidget *p : {auditPage, static_cast<QWidget*>(adminWidget), static_cast<QWidget*>(backupWidget), settingsPage})
         addPage(p);
 
@@ -154,32 +162,46 @@ void MainWindow::buildPages() {
 
     // ── Menus ──────────────────────────────────────────────────────────────
     QMenu *sqpMenu = createMenu(btnSQP, "Small Quantities Protocol (SQP)");
-    const QStringList sqpLabels = {"1.1  SQP Eligibility Monitor", "1.2  Initial Report",
-                                   "1.3  Annual Inventory Change Report", "1.4  Facility Decision Notification",
-                                   "1.5  Exempted Material Register"};
-    for (int i = 0; i < 5; ++i) addMenuEntry(sqpMenu, btnSQP, sqpLabels[i], sqpPages[i]);
+    const QStringList sqpLabels = {"1.1  SQP Eligibility Monitor", "1.2  Report on Nuclear Material (Initial & Updates)",
+                                   "1.3  Inventory Changes and Annual Update", "1.4  Export and Import Reports",
+                                   "1.5  Facility Decisions and Design Information",
+                                   "1.6  Exemption Requests and Exempted Material", "1.7  Location Information (LOFs)",
+                                   "1.8  Special Reports (Loss or Seizure)", "1.9  IAEA Communications and Responses"};
+    for (int i = 0; i < 9; ++i) addMenuEntry(sqpMenu, btnSQP, sqpLabels[i], sqpPages[i]);
     sqpMenu->addSeparator();
-    addMenuEntry(sqpMenu, btnSQP, "Declaration Calendar", apPages[10]);
+    addMenuEntry(sqpMenu, btnSQP, "Declaration Calendar", apPages[12]);
 
-    QMenu *csaMenu = createMenu(btnCSA, "Comprehensive Safeguards Agreement (CSA)");
+    QMenu *csaMenu = createMenu(btnCSA, QString());
+    csaMenuHeading = csaMenu->addAction("Comprehensive Safeguards Agreement (CSA)");
+    csaMenuHeading->setEnabled(false);
+    csaMenu->addSeparator();
     const QStringList csaLabels = {"2.1  Facility & MBA Setup", "2.2  Design Information Questionnaire (DIQ)",
-                                   "2.3  Inventory Change Report (ICR)", "2.4  Physical Inventory Listing (PIL / LII)",
+                                   "2.3  Inventory Change Document (ICD)", "2.4  Physical Inventory Listing (PIL / LII)",
                                    "2.5  Material Balance Report (MBR)", "2.6  Nuclear Losses & Special Reports",
                                    "2.7  Shipper/Receiver Differences", "2.8  International Transfer Notifications",
-                                   "2.9  General Ledger (GL)"};
-    for (int i = 0; i < 9; ++i) addMenuEntry(csaMenu, btnCSA, csaLabels[i], csaPages[i]);
-    csaMenu->addSeparator();
-    addMenuEntry(csaMenu, btnCSA, "Declaration Calendar", apPages[10]);
+                                   "2.9  General Ledger (GL)", "2.10  IAEA Communications and Responses"};
+    for (int i = 0; i < 10; ++i) csaFacilityActions << addMenuEntry(csaMenu, btnCSA, csaLabels[i], csaPages[i]);
+    csaFacilityActions << csaMenu->addSeparator();
+    csaFacilityActions << addMenuEntry(csaMenu, btnCSA, "Declaration Calendar", apPages[12]);
+    // The regulator's reports to the IAEA, built from the facility's records.
+    csaRegulatorActions << csaMenu->addSeparator();
+    QAction *regHeading = csaMenu->addAction("State Safeguards Inspector — reports to the IAEA (Code 10)");
+    regHeading->setEnabled(false);
+    csaRegulatorActions << regHeading;   // [1]
+    const QStringList regLabels = {"R.1  Inventory Change Report (ICR)", "R.2  Physical Inventory Report (PIR)",
+                                   "R.3  Material Balance Report (MBR)"};
+    for (int i = 0; i < 3; ++i) csaRegulatorActions << addMenuEntry(csaMenu, btnCSA, regLabels[i], regulatorPages[i]);
 
     QMenu *apMenu = createMenu(btnAP, "Additional Protocol (AP) — Article 2 declarations");
-    const QStringList apLabels = {"3.1  Fuel-Cycle R&D", "3.2  Site Description",
-                                  "3.3  Annex I Manufacturing Activities", "3.4  Uranium & Thorium Mines and Plants",
-                                  "3.5  Source Material", "3.6  Exempted and Terminated Material",
-                                  "3.7  Intermediate and High-Level Waste", "3.8  Annex II Equipment Exports",
-                                  "3.9  Ten-Year Fuel-Cycle Plans", "3.10  Complementary Access Log",
-                                  "3.11  Declaration Calendar"};
-    for (int i = 0; i < 11; ++i) {
-        if (i == 10) apMenu->addSeparator();
+    const QStringList apLabels = {"3.1  Fuel-Cycle R&D — Art. 2.a.(i), 2.b.(i)", "3.2  Site Declarations — Art. 2.a.(iii)",
+                                  "3.3  Annex I Manufacturing — Art. 2.a.(iv)", "3.4  Mines and Concentration Plants — Art. 2.a.(v)",
+                                  "3.5  Pre-34(c) Source Material — Art. 2.a.(vi)", "3.6  Exempted Material — Art. 2.a.(vii)",
+                                  "3.7  Pu / HEU / U-233 Waste — Art. 2.a.(viii)", "3.8  Annex II Equipment and Material — Art. 2.a.(ix)",
+                                  "3.9  Ten-Year Plans — Art. 2.a.(x)", "3.10  Complementary Access Log",
+                                  "3.11  IAEA Communications and Responses", "3.12  Declaration Checklist",
+                                  "3.13  Declaration Calendar"};
+    for (int i = 0; i < 13; ++i) {
+        if (i == 10 || i == 12) apMenu->addSeparator();
         addMenuEntry(apMenu, btnAP, apLabels[i], apPages[i]);
     }
 
@@ -228,8 +250,8 @@ QMenu *MainWindow::createMenu(QPushButton *button, const QString &heading) {
     return menu;
 }
 
-void MainWindow::addMenuEntry(QMenu *menu, QPushButton *navButton, const QString &label, QWidget *page) {
-    menu->addAction(label, [this, page, navButton]() { showPage(page, navButton); });
+QAction *MainWindow::addMenuEntry(QMenu *menu, QPushButton *navButton, const QString &label, QWidget *page) {
+    return menu->addAction(label, [this, page, navButton]() { showPage(page, navButton); });
 }
 
 void MainWindow::setActiveNav(QPushButton *target) {
@@ -247,7 +269,8 @@ void MainWindow::showPage(QWidget *page, QPushButton *navButton) {
     else if (page == csaPages[4]) { mbrWidget->refreshMBAList(); mbrWidget->loadData(); }
     else if (page == csaPages[5]) { nliWidget->refreshMBAList(); nliWidget->loadData(); }
     else if (page == csaPages[8]) { glWidget->refreshMBAList(); glWidget->refreshData(); }
-    else if (page == apPages[10]) static_cast<DeclarationCalendarWidget*>(page)->refresh();
+    else if (page == apPages[12]) static_cast<DeclarationCalendarWidget*>(page)->refresh();
+    else if (auto *reg = qobject_cast<RegulatorFormWidget*>(page)) reg->refresh();
     stack->setCurrentWidget(page);
     setActiveNav(navButton);
 }
@@ -276,8 +299,25 @@ void MainWindow::setUserRole(const QString &role) {
     }
     if (shown < 3) nav->addStretch();
 
+    // CSA menu: facility pages for Admin, CSA Operator and Inspector; the
+    // regulator's Code 10 reports for Admin and the State Safeguards Inspector.
+    const bool facility = !session.isSsi();
+    const bool regulator = session.canViewRegulatorReports();
+    for (QAction *a : csaFacilityActions) a->setVisible(facility);
+    for (QAction *a : csaRegulatorActions) a->setVisible(regulator);
+    // With the facility pages above, a separator and a heading set the reports apart.
+    csaRegulatorActions[0]->setVisible(regulator && facility);
+    csaRegulatorActions[1]->setVisible(regulator && facility);
+    csaMenuHeading->setText(session.isSsi()
+        ? QStringLiteral("CSA — State Safeguards Inspector (regulatory body)")
+        : QStringLiteral("Comprehensive Safeguards Agreement (CSA)"));
+    btnCSA->setToolTip(session.isSsi()
+        ? QStringLiteral("The State's reports to the IAEA under the CSA: ICR, PIR and MBR")
+        : QStringLiteral("Comprehensive Safeguards Agreement (INFCIRC/153)"));
+
     QString access;
     if (session.isOperator()) access = QString(" (%1 pages only)").arg(session.operatorAgreement());
+    else if (session.isSsi()) access = QStringLiteral(" (regulator's ICR, PIR, MBR)");
     else if (!session.canWrite()) access = QStringLiteral(" (read-only)");
     lblUser->setText(QString("Signed in as <b>%1</b> &nbsp;·&nbsp; %2%3")
                      .arg(session.username().toHtmlEscaped(), role.toHtmlEscaped(), access));

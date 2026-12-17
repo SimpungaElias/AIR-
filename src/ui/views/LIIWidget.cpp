@@ -169,9 +169,9 @@ void LIIWidget::setupInputForm(QVBoxLayout *layout) {
     connect(buttons.remove, &QPushButton::clicked, this, &LIIWidget::deleteItem);
     layout->addLayout(buttons.layout);
     layout->addWidget(UiHelpers::derivedNote(
-        "Lines shaded grey are generated automatically from the Inventory Change Report (2.3): one item "
+        "Lines shaded grey are generated automatically from the Inventory Change Document (2.3): one item "
         "per batch in stock, with its KMP and quantities. Select one to add its position, material code "
-        "(430) and burnup; quantities change through the ICR."));
+        "(430) and burnup; quantities change through the ICD."));
 }
 
 void LIIWidget::openMaterialCodeSelector() {
@@ -187,7 +187,7 @@ void LIIWidget::setupTable(QVBoxLayout *layout) {
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table->verticalHeader()->setVisible(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICR
+    table->setAlternatingRowColors(false);   // grey rows mark lines generated from the ICD
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setStyleSheet("QHeaderView::section { background-color:#f0f0f0; font-weight:bold;"
         "border:1px solid #ccc; padding:4px; color:#003366; }"
@@ -229,7 +229,7 @@ void LIIWidget::saveChanges() {
     } else QMessageBox::critical(this,"Error","Failed to save the changes.");
 }
 
-// Quantities, KMP and batch of an item generated from the ICR follow the ICR.
+// Quantities, KMP and batch of an item generated from the ICD follow the ICD.
 void LIIWidget::lockIcrFields(bool locked) {
     if (!Session::instance().canWrite()) return;   // read-only accounts stay read-only
     comboKMP->setEnabled(!locked);
@@ -261,7 +261,7 @@ void LIIWidget::loadSelected() {
     spinBurnup->setValue(r["burnup"].toDouble());
     lockIcrFields(derived);
     UiHelpers::setEditing(buttons, id, QString("item %1%2").arg(r["batch"].toString(),
-                          derived ? " (quantities from the ICR)" : ""));
+                          derived ? " (quantities from the ICD)" : ""));
 }
 
 void LIIWidget::clearForm() {
@@ -282,9 +282,9 @@ void LIIWidget::deleteItem() {
     if (row < 0 || editingId <= 0) { QMessageBox::warning(this,"Select Item","Please select a row to delete."); return; }
     int id = table->item(row,0)->data(Qt::UserRole).toInt();
     if (!DatabaseManager::instance().derivedSource("lii_manual", id).isEmpty()) {
-        QMessageBox::information(this, "Generated from the ICR",
-            "This item is generated from the Inventory Change Report (2.3). It leaves the list when its "
-            "batch is shipped, lost or otherwise removed in the ICR.");
+        QMessageBox::information(this, "Generated from the ICD",
+            "This item is generated from the Inventory Change Document (2.3). It leaves the list when its "
+            "batch is shipped, lost or otherwise removed in the ICD.");
         return;
     }
     if (QMessageBox::question(this,"Confirm","Delete this inventory item?",QMessageBox::Yes|QMessageBox::No)==QMessageBox::Yes) {
@@ -318,7 +318,7 @@ void LIIWidget::loadData() {
         table->setItem(r,9,new QTableWidgetItem(QString::number(q.value("burnup").toDouble())));
         table->setItem(r,10,new QTableWidgetItem("-"));
         if (!q.value("source").toString().isEmpty())
-            UiHelpers::shadeDerivedRow(table, r, "Generated from the ICR (2.3): quantities follow the ICR");
+            UiHelpers::shadeDerivedRow(table, r, "Generated from the ICD (2.3): quantities follow the ICD");
     }
     if (reselect >= 0) table->selectRow(reselect);
     else if (editingId > 0) { editingId = 0; lockIcrFields(false); UiHelpers::setEditing(buttons, 0); }

@@ -15,6 +15,7 @@
 #include "../../core/Safeguards.h"
 #include "../../core/Session.h"
 #include "../../modules/ModuleSpec.h"
+#include "RegulatorFormWidget.h"
 
 HomeWidget::HomeWidget(QWidget *parent) : QWidget(parent) {
     setupUI();
@@ -74,7 +75,33 @@ void HomeWidget::setupUI() {
     ov->addWidget(overviewTable, 1);
     mainLayout->addWidget(overviewSection, 1);
 
-    // --- CSA previews: General Ledger and MBR ---
+    // --- Regulator (State Safeguards Inspector, Admin): ICR, PIR, MBR ---
+    regulatorTabs = new QTabWidget;
+    const Code10::Form forms[3] = {Code10::Form::ICR, Code10::Form::PIR, Code10::Form::MBR};
+    for (int i = 0; i < 3; ++i) {
+        regulatorForms[i] = new RegulatorFormWidget(forms[i], true);
+        regulatorTabs->addTab(regulatorForms[i], QString("%1 — %2").arg(Code10::shortName(forms[i]),
+                                                                        Code10::longName(forms[i])));
+    }
+    mainLayout->addWidget(regulatorTabs, 1);
+
+    // --- Facility (CSA Operator): ICD, PIL, MBR ---
+    facilityTabs = new QTabWidget;
+    icdTable = makePreviewTable({"Line", "Date", "MBA", "Code", "Batch", "Items", "Element", "Material",
+                                 "Increase (g)", "Decrease (g)", "Fissile (g)", "From / To", "KMP"});
+    pilTable = makePreviewTable({"Item", "KMP", "Batch", "Material", "Element", "Element wt (g)",
+                                 "Fissile (g)", "Pu (g)"});
+    facilityMbrTable = makePreviewTable({"Line", "Entry", "Element", "Weight", "Unit", "Fissile", "Isotope"});
+    for (QTableWidget *t : {icdTable, pilTable}) {
+        t->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        t->horizontalHeader()->setStretchLastSection(true);
+    }
+    facilityTabs->addTab(icdTable, "ICD — Inventory Change Document");
+    facilityTabs->addTab(pilTable, "PIL — Physical Inventory Listing");
+    facilityTabs->addTab(facilityMbrTable, "MBR — Material Balance Report");
+    mainLayout->addWidget(facilityTabs, 1);
+
+    // --- CSA previews (Inspector): General Ledger and MBR ---
     csaSection = new QWidget;
     QVBoxLayout *csaLayout = new QVBoxLayout(csaSection);
     csaLayout->setContentsMargins(0, 0, 0, 0);
@@ -107,6 +134,19 @@ void HomeWidget::setupUI() {
                             "QTableWidget { border: 1px solid #ccc; }");
     
     mainLayout->addWidget(tableMBR);
+}
+
+QTableWidget *HomeWidget::makePreviewTable(const QStringList &headers) {
+    QTableWidget *t = new QTableWidget(0, headers.size());
+    t->setHorizontalHeaderLabels(headers);
+    t->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    t->verticalHeader()->setVisible(false);
+    t->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    t->setSelectionMode(QAbstractItemView::NoSelection);
+    t->setAlternatingRowColors(true);
+    t->setStyleSheet("QHeaderView::section { background-color: #f0f0f0; font-weight: bold; border: 1px solid #ccc; }"
+                     "QTableWidget { border: 1px solid #ccc; }");
+    return t;
 }
 
 void HomeWidget::setupGLPreview(QVBoxLayout *layout) {
@@ -155,7 +195,8 @@ void HomeWidget::setupGLPreview(QVBoxLayout *layout) {
 
 void HomeWidget::refreshCards() {
     const Session &session = Session::instance();
-    const QString agreement = session.operatorAgreement();   // empty for Admin / Inspector
+    // Empty for Admin / Inspector; the State Safeguards Inspector follows the CSA.
+    const QString agreement = session.isSsi() ? Agreements::CSA : session.operatorAgreement();
 
     // Integrity: operators see the records of their agreement; the audit
     // chain status is shown to the administrator only.
@@ -193,7 +234,7 @@ void HomeWidget::refreshCards() {
 
     // Agreements
     QSettings s;
-    const QString regime = s.value("Org/regime", "CSA").toString();
+    const Safeguards::Regime regime = Safeguards::regime();
     const bool ap = s.value("Org/apInForce", true).toBool();
     QString agr = QString("<b>State:</b> %1<br>").arg(Theme::stateName().isEmpty()
                      ? QString("<span style='color:#e67e22;'>not set — see System Settings</span>")
@@ -202,23 +243,32 @@ void HomeWidget::refreshCards() {
                                                 : QString("%1 Status").arg(agreement));
     if (agreement == Agreements::AP) {
         agr += QString("<b>Additional Protocol:</b> %1<br>").arg(ap ? "in force" : "not in force");
-        agr += "<b>Your role:</b> AP Operator — Article 2 declarations (3.1–3.10)";
+        agr += "<b>Your role:</b> AP Operator — Article 2 declarations (3.1–3.12)";
+        cardAgreements->setText(agr);
+        return;
+    }
+    if (session.isSsi()) {
+        agr += QString("<b>Regime:</b> %1<br>").arg(Safeguards::regimeText(regime));
+        agr += "<b>Your role:</b> State Safeguards Inspector (regulatory body) — the State's ICR, PIR and MBR "
+               "to the IAEA, built from the facilities' ICD, PIL and MBR";
         cardAgreements->setText(agr);
         return;
     }
     if (agreement == Agreements::CSA) {
-        agr += QString("<b>CSA:</b> %1<br>").arg(regime == "CSA with SQP" ? "in force, with SQP" : "in force (full reporting)");
-        agr += "<b>Your role:</b> CSA Operator — nuclear material accountancy and reports (2.1–2.9)";
+        agr += QString("<b>Regime:</b> %1<br>").arg(Safeguards::regimeText(regime));
+        agr += "<b>Your role:</b> CSA Operator (facility) — nuclear material accountancy: ICD, PIL, MBR and "
+               "the other CSA records (2.1–2.10)";
         cardAgreements->setText(agr);
         return;
     }
     if (agreement != Agreements::SQP) {
-        agr += QString("<b>CSA:</b> %1<br>").arg(regime == "CSA with SQP" ? "in force, with SQP" : "in force (full reporting)");
+        agr += QString("<b>Regime:</b> %1<br>").arg(Safeguards::regimeText(regime));
         agr += QString("<b>AP:</b> %1").arg(ap ? "in force" : "not in force");
     } else {
-        agr += QString("<b>SQP:</b> %1").arg(regime == "CSA with SQP" ? "in force" : "not in force (full CSA reporting)");
+        agr += QString("<b>SQP:</b> %1").arg(Safeguards::sqpInForce() ? Safeguards::regimeText(regime)
+                                                                      : QString("not in force (full CSA reporting)"));
     }
-    if (regime == "CSA with SQP" || agreement == Agreements::SQP) {
+    if (Safeguards::sqpInForce() || agreement == Agreements::SQP) {
         const auto res = Safeguards::evaluateSqpEligibility(Safeguards::HoldingsSource::PhysicalInventory);
         QString colour = "#27ae60";
         if (res.state == Safeguards::EligibilityState::Approaching) colour = "#e67e22";
@@ -256,13 +306,27 @@ void HomeWidget::refreshOverview(const QString &agreement) {
 
 void HomeWidget::refreshData() {
     refreshCards();
-    // SQP and AP operators get an overview of their own registers; the
-    // accountancy previews belong to the CSA.
-    const QString agreement = Session::instance().operatorAgreement();
-    const bool showCsa = Session::instance().canView(Agreements::CSA);
-    csaSection->setVisible(showCsa);
-    overviewSection->setVisible(!showCsa);
-    if (!showCsa) { refreshOverview(agreement); return; }
+    // What the Home page shows below the cards:
+    //   SQP / AP operator          — overview of their registers
+    //   CSA operator (facility)    — the facility's ICD, PIL and MBR
+    //   State Safeguards Inspector — the regulator's ICR, PIR and MBR
+    //   Admin                      — the regulator's ICR, PIR and MBR
+    //   Inspector (IAEA)           — General Ledger and MBR previews
+    const Session &session = Session::instance();
+    const QString agreement = session.operatorAgreement();
+    const bool regulator = session.canViewRegulatorReports();
+    const bool facility = agreement == Agreements::CSA;
+    const bool overview = !agreement.isEmpty() && !facility;
+    overviewSection->setVisible(overview);
+    regulatorTabs->setVisible(regulator);
+    facilityTabs->setVisible(facility);
+    csaSection->setVisible(!overview && !regulator && !facility && session.canView(Agreements::CSA));
+    if (overview) { refreshOverview(agreement); return; }
+    if (regulator) {
+        for (RegulatorFormWidget *f : regulatorForms) f->refresh();
+        return;
+    }
+    if (facility) { refreshFacility(); return; }
     // ==========================================
     // 1. REFRESH GENERAL LEDGER (WITH TAMPER CHECK)
     // ==========================================
@@ -350,17 +414,21 @@ void HomeWidget::refreshData() {
         glTable->setItem(r, 15, b3);
     }
 
+    fillMbrPreview(tableMBR, 10);
+}
+
+void HomeWidget::fillMbrPreview(QTableWidget *table, int limit) {
     // ==========================================
     // 2. REFRESH MBR DATA (WITH TAMPER CHECK)
     // ==========================================
-    if(tableMBR) {
-        tableMBR->setRowCount(0);
-        QSqlQuery qMBR = DatabaseManager::instance().getMBREntries(10); 
+    if(table) {
+        table->setRowCount(0);
+        QSqlQuery qMBR = DatabaseManager::instance().getMBREntries(limit); 
         
         int line = 1;
         while(qMBR.next()) {
-            int r = tableMBR->rowCount();
-            tableMBR->insertRow(r);
+            int r = table->rowCount();
+            table->insertRow(r);
             
             QString cont = qMBR.value("continuation").toString();
             QString name = qMBR.value("entry_name").toString();
@@ -388,7 +456,7 @@ void HomeWidget::refreshData() {
                     item->setForeground(QColor("red"));
                     item->setToolTip("SECURITY ALERT: Row data altered outside application!");
                 }
-                tableMBR->setItem(r, c, item);
+                table->setItem(r, c, item);
             };
 
             setM(0, QString::number(line++));
@@ -400,4 +468,55 @@ void HomeWidget::refreshData() {
             setM(6, iso);
         }
     }
+}
+
+void HomeWidget::refreshFacility() {
+    auto put = [](QTableWidget *t, int r, int c, const QString &text, bool number = false) {
+        QTableWidgetItem *it = new QTableWidgetItem(text);
+        if (number) it->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        t->setItem(r, c, it);
+    };
+    auto num = [](double v, int decimals = 2) {
+        return v == 0 ? QString() : QString::number(v, 'f', v == qRound64(v) ? 0 : decimals);
+    };
+
+    // ICD: the facility's inventory changes, latest first.
+    icdTable->setRowCount(0);
+    QSqlQuery q = DatabaseManager::instance().getInventoryChanges();
+    QList<QStringList> lines;
+    while (q.next()) {
+        lines.prepend({q.value("record_date").toString(), q.value("mba").toString(),
+                       q.value("change_type").toString(), q.value("batch_number").toString(),
+                       q.value("items_count").toInt() > 0 ? q.value("items_count").toString() : QString(),
+                       q.value("element").toString().left(1), q.value("physical_form").toString(),
+                       num(q.value("increase_u").toDouble()), num(q.value("decrease_u").toDouble()),
+                       num(q.value("weight_u235").toDouble(), 3), q.value("description").toString(),
+                       q.value("kmp").toString()});
+    }
+    const int total = lines.size();
+    for (int i = 0; i < lines.size() && i < 50; ++i) {
+        icdTable->insertRow(i);
+        put(icdTable, i, 0, QString::number(total - i), true);
+        for (int c = 0; c < lines[i].size(); ++c) put(icdTable, i, c + 1, lines[i][c], c == 4 || (c >= 7 && c <= 9));
+    }
+
+    // PIL: items in the physical inventory listing.
+    pilTable->setRowCount(0);
+    QSqlQuery l = DatabaseManager::instance().getLIIEntries();
+    int row = 0;
+    while (l.next()) {
+        pilTable->insertRow(row);
+        put(pilTable, row, 0, QString::number(row + 1), true);
+        put(pilTable, row, 1, l.value("kmp").toString());
+        put(pilTable, row, 2, l.value("batch").toString());
+        put(pilTable, row, 3, l.value("desc").toString());
+        put(pilTable, row, 4, l.value("element").toString().left(1));
+        put(pilTable, row, 5, num(l.value("weight_elem").toDouble()), true);
+        put(pilTable, row, 6, num(l.value("weight_fissile").toDouble(), 3), true);
+        put(pilTable, row, 7, num(l.value("weight_pu").toDouble()), true);
+        ++row;
+    }
+
+    // MBR: the facility's material balance report.
+    fillMbrPreview(facilityMbrTable, 0);
 }

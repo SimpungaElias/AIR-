@@ -5,6 +5,7 @@
 #include <QRegularExpression>
 #include "../../core/Session.h"
 #include "../../utils/ReportGenerator.h"
+#include "../../core/IaeaForms.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -111,6 +112,7 @@ void RecordModuleWidget::setupUI() {
         QLabel *lbl = new QLabel(f.label + (f.required ? " *" : "") + ":");
         lbl->setWordWrap(true);
         lbl->setMinimumWidth(120);
+        if (!f.tooltip.isEmpty()) lbl->setToolTip(f.tooltip);
         QWidget *ed = createEditor(f);
         grid->addWidget(lbl, row, col * 2);
         grid->addWidget(ed, row, col * 2 + 1);
@@ -122,6 +124,7 @@ void RecordModuleWidget::setupUI() {
         lbl->setAlignment(Qt::AlignLeft | Qt::AlignTop);
         lbl->setWordWrap(true);
         lbl->setMinimumWidth(120);
+        if (!f.tooltip.isEmpty()) lbl->setToolTip(f.tooltip);
         grid->addWidget(lbl, row, 0);
         grid->addWidget(createEditor(f), row, 1, 1, 5);
         ++row;
@@ -179,6 +182,15 @@ void RecordModuleWidget::setupUI() {
     btnDelete = new QPushButton("Delete Selected");
     btnDelete->setStyleSheet(Theme::BTN_DANGER);
     btnDelete->setProperty(Theme::WRITE_PROPERTY, true);
+    if (!m_spec.formExport.isEmpty()) {
+        QPushButton *btnForm = new QPushButton(m_spec.formExport);
+        btnForm->setStyleSheet(Theme::BTN_DARK);
+        btnForm->setToolTip("Export the register in the layout of the IAEA reporting form");
+        btnForm->setMinimumHeight(32);
+        btnForm->setCursor(Qt::PointingHandCursor);
+        regBar->addWidget(btnForm);
+        connect(btnForm, &QPushButton::clicked, this, &RecordModuleWidget::exportForm);
+    }
     for (QPushButton *b : {btnPdf, btnCsv, btnDelete}) {
         b->setMinimumHeight(32);
         b->setCursor(Qt::PointingHandCursor);
@@ -281,6 +293,7 @@ QWidget *RecordModuleWidget::createEditor(const FieldSpec &f) {
     // An explicit minimum overrides the (range-based) size hint so three
     // field pairs per row fit on a 1280-pixel screen.
     if (f.type != FieldType::MultiLine) w->setMinimumWidth(110);
+    if (!f.tooltip.isEmpty()) w->setToolTip(f.tooltip);
     w->setProperty(kFieldType, static_cast<int>(f.type));
     editors.insert(f.key, w);
     return w;
@@ -355,6 +368,19 @@ bool RecordModuleWidget::validate(QVariantMap &payload) {
         QMessageBox::warning(this, "Missing Information",
                              "Please complete the required fields:\n\n• " + missing.join("\n• "));
         return false;
+    }
+    if (m_spec.complete) {
+        const QVariantMap before = payload;
+        m_spec.complete(payload);
+        for (const FieldSpec &f : m_spec.fields)
+            if (payload.value(f.key) != before.value(f.key)) setEditorValue(f, payload.value(f.key));
+    }
+    if (m_spec.check) {
+        const QStringList notes = m_spec.check(payload);
+        if (!notes.isEmpty() && QMessageBox::question(this, "Please Check",
+                "Before saving, please check:\n\n• " + notes.join("\n• ") + "\n\nSave the record anyway?",
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+            return false;
     }
     return true;
 }
@@ -569,6 +595,29 @@ void RecordModuleWidget::exportPDF() {
         QMessageBox::information(this, "Export", "The report was generated successfully.");
     } else {
         QMessageBox::critical(this, "Export", "The PDF could not be generated.");
+    }
+}
+
+void RecordModuleWidget::exportForm() {
+    QList<SafeguardsRecord> visible;
+    for (int r = 0; r < table->rowCount(); ++r) {
+        if (table->isRowHidden(r)) continue;
+        const int id = table->item(r, 0)->data(Qt::UserRole).toInt();
+        for (const SafeguardsRecord &rec : records) if (rec.id == id) visible << rec;
+    }
+    if (visible.isEmpty()) {
+        QMessageBox::warning(this, "Export", "The register is empty — there is nothing to export.");
+        return;
+    }
+    QString suggested = QString("IAEA_%1_%2.pdf").arg(m_spec.code, m_spec.title)
+                            .replace(QRegularExpression("[^A-Za-z0-9_.-]+"), "_");
+    const QString fileName = QFileDialog::getSaveFileName(this, m_spec.formExport, suggested, "PDF Files (*.pdf)");
+    if (fileName.isEmpty()) return;
+    if (IaeaForms::exportForm(m_spec.key, fileName, visible)) {
+        DatabaseManager::instance().logAudit("EXPORT", m_spec.key, QString("IAEA form, %1 records").arg(visible.size()));
+        QMessageBox::information(this, "Export", "The IAEA form was generated successfully.");
+    } else {
+        QMessageBox::critical(this, "Export", "The form could not be generated.");
     }
 }
 

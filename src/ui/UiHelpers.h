@@ -136,7 +136,7 @@ inline void setEditing(const RecordButtons &r, int id, const QString &what = QSt
         r.status->setText(QString("Viewing %1").arg(what));
         r.save->setEnabled(false);
     } else if (locked) {
-        r.status->setText(QString("%1 — generated from the ICR (2.3), change it there").arg(what));
+        r.status->setText(QString("%1 — generated from the ICD (2.3), change it there").arg(what));
         r.save->setEnabled(false);
     } else {
         r.status->setText(QString("Editing %1").arg(what));
@@ -144,7 +144,7 @@ inline void setEditing(const RecordButtons &r, int id, const QString &what = QSt
     }
 }
 
-// Shades the rows generated from the ICR so they can be told apart.
+// Shades the rows generated from the ICD so they can be told apart.
 inline void shadeDerivedRow(QTableWidget *table, int row, const QString &tooltip) {
     for (int c = 0; c < table->columnCount(); ++c) {
         QTableWidgetItem *it = table->item(row, c);

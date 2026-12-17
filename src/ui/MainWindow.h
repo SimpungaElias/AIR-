@@ -44,7 +44,7 @@ private:
     void setActiveNav(QPushButton *target);
     QPushButton *createNavButton(const QString &text);
     QMenu *createMenu(QPushButton *button, const QString &heading);
-    void addMenuEntry(QMenu *menu, QPushButton *navButton, const QString &label, QWidget *page);
+    QAction *addMenuEntry(QMenu *menu, QPushButton *navButton, const QString &label, QWidget *page);
     void connectDataSignals(QWidget *page);
 
     QString currentUserRole;
@@ -63,9 +63,17 @@ private:
     MBRWidget *mbrWidget;
     AdminWidget *adminWidget;
     BackupRestoreWidget *backupWidget;
-    QWidget *sqpPages[5];
-    QWidget *csaPages[9];
-    QWidget *apPages[11];
+    QWidget *sqpPages[9];
+    QWidget *csaPages[10];
+    QWidget *apPages[13];
+    // The regulator's Code 10 reports (State Safeguards Inspector): ICR, PIR, MBR.
+    QWidget *regulatorPages[3];
+    // CSA menu: the facility's pages and the regulator's reports are shown
+    // to different roles (facility: Admin, CSA Operator, Inspector; regulator:
+    // Admin, State Safeguards Inspector).
+    QList<QAction*> csaFacilityActions;
+    QList<QAction*> csaRegulatorActions;
+    QAction *csaMenuHeading = nullptr;
     QWidget *auditPage;
     QWidget *settingsPage;
 };
