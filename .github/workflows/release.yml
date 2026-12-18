@@ -1,16 +1,55 @@
 name: Publish AIR NMAC System Release
 
+# A release is published when a tag v* is pushed, or automatically when main
+# gets a VERSION (AIR.pro) that has no release yet: merging a version bump is
+# enough to publish the Linux, macOS and Windows downloads.
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  version:
+    name: Decide the release tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      publish: ${{ steps.tag.outputs.publish }}
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Release tag and whether to publish
+      id: tag
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+          echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        VERSION=$(sed -n 's/^VERSION *= *//p' AIR.pro | tr -d '[:space:]')
+        TAG="v${VERSION}"
+        echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+        if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+          echo "Release ${TAG} already exists: nothing to publish."
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "Publishing ${TAG} from ${GITHUB_SHA}."
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+        fi
+
   build:
     name: Build on ${{ matrix.os }}
+    needs: version
+    if: needs.version.outputs.publish == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -43,7 +82,7 @@ jobs:
         cp bin/AIR AppDir/usr/bin/
         echo -e "[Desktop Entry]\nName=AIR NMAC System\nExec=AIR\nIcon=air\nType=Application\nCategories=Utility;" > AppDir/AIR.desktop
         cp icons/air.png AppDir/
-        export VERSION=${GITHUB_REF_NAME}
+        export VERSION=${{ needs.version.outputs.tag }}
         ./linuxdeployqt.AppImage AppDir/usr/bin/AIR -unsupported-allow-new-glibc -appimage
         mv AIR*.AppImage AIR-Linux.AppImage
 
@@ -93,7 +132,7 @@ jobs:
   # ── PUBLISH ────────────────────────────────────────────────────────────────
   publish:
     name: Publish to GitHub Releases
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     steps:
     - name: Download all assets
@@ -109,8 +148,9 @@ jobs:
     - name: Create Release
       uses: softprops/action-gh-release@v2
       with:
-        name: "AIR NMAC System ${{ github.ref_name }}"
-        tag_name: ${{ github.ref_name }}
+        name: "AIR NMAC System ${{ needs.version.outputs.tag }}"
+        tag_name: ${{ needs.version.outputs.tag }}
+        target_commitish: ${{ github.sha }}
         files: |
           release-assets/AIR-Linux.AppImage
           release-assets/AIR-Mac.dmg
