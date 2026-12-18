@@ -161,6 +161,15 @@ Requires Qt 5.15 or Qt 6 (Widgets, Sql, PrintSupport, Svg) and a C++17 compiler.
 qmake AIR.pro && make -j
 ```
 
+## Releases
+Each version is published under **Releases** on GitHub with three downloads: `AIR-Linux.AppImage`, `AIR-Mac.dmg` and `AIR-Windows.zip`. Releases are published automatically: when a merge into `main` raises the version, the release workflow (`.github/workflows/release.yml`) builds the three downloads and publishes release `vX.Y.Z` with its tag, in about 15–20 minutes (progress under **Actions → Publish AIR NMAC System Release**).
+
+- **Raising the version:** change `VERSION` in `AIR.pro`, the application version in `src/main.cpp` and `VERSION` in `.github/workflows/build.yml` together; the release is named after `AIR.pro`.
+- A merge that keeps an already released version publishes nothing.
+- By hand: push a tag `vX.Y.Z`, or run the workflow from **Actions → Publish AIR NMAC System Release → Run workflow** on `main`.
+- If a build fails, the release is held back; after fixing the cause, use **Re-run failed jobs** on that run.
+- Updating keeps the records and accounts (they are in `Documents`); make a backup first.
+
 ## Documentation
 The **AIR User Manual** (`docs/AIR-User-Manual.pdf`) and the reference texts INFCIRC/153 and Code 10 are bundled with the application. Open them from **Resources & Documentation** on the intro screen.
 
