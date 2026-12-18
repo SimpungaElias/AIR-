@@ -86,6 +86,13 @@ public:
     QVariantMap getInventoryChange(int id);
     bool deleteInventoryChange(int id);
     static bool isIncreaseCode(const QString &code);
+    // True for a code that names no MBA of this facility: empty, or the
+    // external-partner placeholder offered by the ICD ("EXT (External)").
+    static bool isExternalMba(const QString &code);
+    // The MBA an ICD line belongs to: the MBA chosen on the ICD, else the
+    // facility side of the transfer (To MBA for an increase, From MBA for a
+    // decrease), else the facility's only registered MBA.
+    QString resolveIcdMba(const QMap<QString, QVariant> &data);
     static bool isDecreaseCode(const QString &code);
     static bool isLossCode(const QString &code);
     static QString ledgerTypeForCode(const QString &code);

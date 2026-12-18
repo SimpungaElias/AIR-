@@ -320,10 +320,13 @@ struct MbaFilter {
     explicit MbaFilter(const QString &m) : mba(m.trimmed()) {
         single = DatabaseManager::instance().registeredMBAs().size() <= 1;
     }
+    // A record with no MBA of the facility (empty, or the "EXT (External)"
+    // placeholder of an ICD entered before any MBA was registered) belongs to
+    // the facility's only MBA. Codes match whatever their case.
     bool operator()(const QString &recordMba) const {
         const QString r = recordMba.trimmed();
-        if (mba.isEmpty() || r == mba) return true;
-        return r.isEmpty() && single;
+        if (mba.isEmpty() || r.compare(mba, Qt::CaseInsensitive) == 0) return true;
+        return DatabaseManager::isExternalMba(r) && single;
     }
 };
 
@@ -538,6 +541,19 @@ Coverage coverage(const QString &mba) {
     return c;
 }
 
+QString latestMba() {
+    QSqlQuery q(QSqlDatabase::database());
+    q.exec("SELECT COALESCE(NULLIF(h.mba, ''), b.mba) FROM history h LEFT JOIN batches b ON b.id = h.batch_id "
+           "ORDER BY h.record_date DESC, h.id DESC");
+    while (q.next()) {
+        const QString m = q.value(0).toString().trimmed();
+        if (!DatabaseManager::isExternalMba(m)) return m;
+        const QStringList reg = DatabaseManager::instance().registeredMBAs();
+        if (reg.size() == 1) return reg.first();
+    }
+    return QString();
+}
+
 QStringList reportMbas() {
     QStringList out = DatabaseManager::instance().registeredMBAs();
     QSqlQuery q(QSqlDatabase::database());
@@ -545,7 +561,10 @@ QStringList reportMbas() {
            "UNION SELECT mba FROM mbr_entries");
     while (q.next()) {
         const QString m = q.value(0).toString().trimmed();
-        if (!m.isEmpty() && !out.contains(m)) out << m;
+        if (DatabaseManager::isExternalMba(m)) continue;
+        bool known = false;
+        for (const QString &o : out) known = known || o.compare(m, Qt::CaseInsensitive) == 0;
+        if (!known) out << m;
     }
     return out;
 }
