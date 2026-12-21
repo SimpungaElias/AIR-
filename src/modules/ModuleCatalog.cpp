@@ -1,5 +1,6 @@
 #include "ModuleSpec.h"
 #include "../db/DatabaseManager.h"
+#include "../core/RadioSources.h"
 #include <QDate>
 #include <QMap>
 #include <QRegularExpression>
@@ -110,7 +111,7 @@ QList<CommType> commTypes(const QString &agreement) {
         {"Complementary access notice — Art. 4.b.(ii), at least 2 hours", 0, false, false},
         {"Art. 2.a.(v) request — production of an individual mine or plant (60 days)", 60, false, false},
         {"Art. 2.a.(ix)(b) request — confirm an Annex II import (60 days)", 60, false, false},
-        {"Art. 2.f request — activities functionally related to a site", -1, true, false},
+        {"Art. 2.b.(ii) request — activities functionally related to a site", -1, true, false},
         {"Art. 12 — multiple-entry visa for inspectors (30 days)", 30, false, false},
         {"Art. 11 — inspector designation (objection within 90 days)", 90, false, false},
         {"Reminder letter — overdue AP declaration", -1, true, false},
@@ -178,6 +179,68 @@ ModuleSpec correspondenceSpec(const QString &key, const QString &agreement, cons
         return w;
     };
     return s;
+}
+
+// ── Radioactive sources ─────────────────────────────────────────────────────
+const QString kRsLegal = QStringLiteral("National regulations on radiation protection and the safety and security of "
+                                        "radioactive sources; IAEA GSR Part 3; Code of Conduct on the Safety and "
+                                        "Security of Radioactive Sources");
+
+QStringList rsPractices() {
+    return {"Industrial radiography", "Fixed industrial gauges", "Portable gauges (moisture / density)", "Well logging",
+            "Teletherapy", "Brachytherapy", "Nuclear medicine", "Blood / research irradiator",
+            "Industrial irradiator (sterilization)", "Calibration / check sources", "Research and education", "Other"};
+}
+
+QStringList rsSourceStatus() {
+    return {"In use", "In storage", "Disused", "Returned to supplier", "Transferred", "Disposed", "Lost or stolen"};
+}
+
+QStringList rsMovementTypes() {
+    return {"Receipt from a supplier in the State", "Import", "Transfer to another licensee", "Export",
+            "Return to the supplier abroad", "Move between sites of the licensee", "Declared disused",
+            "Sent to disposal / central storage"};
+}
+
+// Activity in Bq on the reference date (or on the record date).
+double rsActivity(const QVariantMap &p) {
+    return RadioSources::toBq(num(p, "activity"), str(p, "unit"));
+}
+
+double rsActivityToday(const QVariantMap &p) {
+    return RadioSources::decayed(rsActivity(p), str(p, "nuclide"), dateOf(p, "ref_date"), QDate::currentDate());
+}
+
+// Category of the source of a record: decayed to today when 'today' (source
+// register), else at the activity entered (movements, shipments).
+int rsCategory(const QVariantMap &p, bool today = true) {
+    const double bq = today ? rsActivityToday(p) : rsActivity(p);
+    if (bq <= 0) return 0;
+    return RadioSources::category(RadioSources::aOverD(bq, str(p, "nuclide")));
+}
+
+QString rsImportExportCompliance(const QVariantMap &p) {
+    const int c = rsCategory(p, false);
+    if (c == 0) return QStringLiteral("Unknown category: check by hand");
+    if (c > 2) return QStringLiteral("OK (national authorization only)");
+    const QDate ship = dateOf(p, "shipment"), notified = dateOf(p, "notified");
+    const bool exp = str(p, "direction") == "Export";
+    if (c == 1 && exp && str(p, "consent_received").isEmpty()) return QStringLiteral("Consent of the importing State missing");
+    if (!notified.isValid()) return QStringLiteral("Notification missing (at least 7 days before shipment)");
+    if (ship.isValid() && notified.daysTo(ship) < 7) return QStringLiteral("Notified less than 7 days before shipment");
+    return QStringLiteral("OK");
+}
+
+// Sources the register (4.2) shows as held by a licensee.
+int rsHeldBy(const QString &licensee) {
+    int n = 0;
+    for (const SafeguardsRecord &r : DatabaseManager::instance().getRecords("rs_source")) {
+        if (str(r.payload, "licensee").compare(licensee, Qt::CaseInsensitive) != 0) continue;
+        const QString st = str(r.payload, "status");
+        if (st == "Transferred" || st == "Disposed" || st == "Returned to supplier") continue;
+        ++n;
+    }
+    return n;
 }
 
 } // namespace
@@ -276,7 +339,9 @@ QStringList keys() {
             "csa_transfer", "csa_correspondence",
             "ap_rd", "ap_site", "ap_manufacturing", "ap_mines", "ap_source_material",
             "ap_exempted", "ap_waste", "ap_annex2_exports", "ap_plans", "ap_complementary_access",
-            "ap_correspondence", "ap_checklist"};
+            "ap_correspondence", "ap_checklist", "ap_functional",
+            "rs_authorization", "rs_source", "rs_movement", "rs_import_export", "rs_incident",
+            "rs_inventory", "rs_correspondence"};
 }
 
 ModuleSpec spec(const QString &key) {
@@ -1399,7 +1464,7 @@ ModuleSpec spec(const QString &key) {
                "2.a.(vi)(a) — pre-34(c) holdings", "2.a.(vi)(b) — pre-34(c) exports (non-nuclear)",
                "2.a.(vi)(c) — pre-34(c) imports (non-nuclear)", "2.a.(vii) — exempted material",
                "2.a.(viii) — Pu/HEU/U-233 waste", "2.a.(ix)(a) — Annex II exports",
-               "2.a.(x) — ten-year plans"}),
+               "2.a.(x) — ten-year plans", "2.b.(ii) — functionally related activities (on IAEA request)"}),
             F("answer", "Answer", FieldType::Choice, true, true,
               {"Updated information", "No change", "Nothing to declare", "Not applicable (no IAEA request)"}),
             F("submitted", "Submitted on", FieldType::Date),
@@ -1423,6 +1488,7 @@ ModuleSpec spec(const QString &key) {
             else if (a.startsWith("2.a.(viii)")) module = "ap_waste";
             else if (a.startsWith("2.a.(ix)"))   { module = "ap_annex2_exports"; field = "category"; match = "(a)"; }
             else if (a.startsWith("2.a.(x)"))    module = "ap_plans";
+            else if (a.startsWith("2.b.(ii)"))   module = "ap_functional";
             if (module.isEmpty()) return -1;
             int n = 0;
             for (const SafeguardsRecord &r : DatabaseManager::instance().getRecords(module)) {
@@ -1447,6 +1513,291 @@ ModuleSpec spec(const QString &key) {
                  const int n = lines(p);
                  const QString a = str(p, "answer");
                  return (a == "Nothing to declare" && n > 0) || (a == "Updated information" && n == 0); }},
+        };
+    }
+    else if (key == "ap_functional") {
+        s.agreement = "AP"; s.code = "3.14"; s.title = "Activities Functionally Related to a Site";
+        s.legalRef = "INFCIRC/540 Art. 2.b.(ii); IAEA Services Series 21 §6";
+        s.description = "Only on a specific request of the IAEA: a general description of activities, and who carries "
+                        "them out, at locations the IAEA has identified outside a site that it considers might be "
+                        "functionally related to the activities of that site. The State makes every reasonable effort "
+                        "to provide the information.";
+        s.fields = {
+            F("request_date", "IAEA request received on", FieldType::Date, true),
+            F("request_ref", "IAEA request reference", FieldType::Text, true),
+            F("site", "Site the activities may relate to", FieldType::Text, true),
+            F("location", "Location identified by the IAEA", FieldType::Text, true),
+            F("entity", "Person or entity carrying out the activities", FieldType::Text, true),
+            F("year", "Declaration year", FieldType::Integer, true),
+            F("provided", "Information provided on", FieldType::Date),
+            F("status", "Status", FieldType::Choice, true, true, kStatusDeclaration),
+            F("description", "General description of the activities", FieldType::MultiLine, true, false),
+        };
+        s.computed = {
+            {"Open since", [](const QVariantMap &p) {
+                 if (!str(p, "provided").isEmpty()) return QString("Provided");
+                 const QDate r = dateOf(p, "request_date");
+                 return r.isValid() ? QString("%1 days").arg(r.daysTo(QDate::currentDate())) : QString("—"); },
+             [](const QVariantMap &p) {
+                 const QDate r = dateOf(p, "request_date");
+                 return str(p, "provided").isEmpty() && r.isValid() && r.daysTo(QDate::currentDate()) > 60; }},
+        };
+    }
+
+    // ──────────────────────── Radioactive sources ──────────────────────────
+    else if (key == "rs_authorization") {
+        s.agreement = "RS"; s.code = "4.1"; s.title = "Licences and Authorizations";
+        s.legalRef = kRsLegal;
+        s.description = "Every licensee authorized by the regulatory body to possess or use radioactive sources: the "
+                        "practice, the highest source category allowed, the sites and the validity of the licence. "
+                        "Licences expiring within 60 days are flagged.";
+        s.fields = {
+            F("licensee", "Licensee", FieldType::Text, true),
+            F("licence_no", "Licence / authorization no.", FieldType::Text, true),
+            F("practice", "Practice", FieldType::EditableChoice, true, true, rsPractices()),
+            F("max_category", "Highest category authorized", FieldType::Choice, true, true,
+              {"Category 1", "Category 2", "Category 3", "Category 4", "Category 5"}),
+            F("sites", "Authorized sites", FieldType::Text, true),
+            F("rpo", "Radiation protection officer", FieldType::Text),
+            F("issued", "Issued on", FieldType::Date, true),
+            F("expiry", "Valid until", FieldType::Date, true),
+            F("status", "Status", FieldType::Choice, true, true,
+              {"Active", "Under renewal", "Suspended", "Expired", "Revoked"}),
+            F("conditions", "Licence conditions / remarks", FieldType::MultiLine, false, false),
+        };
+        s.computed = {
+            {"Validity", [](const QVariantMap &p) {
+                 const QDate e = dateOf(p, "expiry");
+                 if (!e.isValid()) return QString("—");
+                 const qint64 d = QDate::currentDate().daysTo(e);
+                 return d < 0 ? QString("Expired %1 days ago").arg(-d) : QString("%1 days left").arg(d); },
+             [](const QVariantMap &p) {
+                 const QDate e = dateOf(p, "expiry");
+                 return str(p, "status") == "Active" && e.isValid() && QDate::currentDate().daysTo(e) <= 60; }},
+        };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            if (dateOf(p, "expiry").isValid() && dateOf(p, "issued").isValid() && dateOf(p, "expiry") <= dateOf(p, "issued"))
+                w << "The licence expires before it is issued.";
+            if (str(p, "status") == "Active" && dateOf(p, "expiry").isValid() && dateOf(p, "expiry") < QDate::currentDate())
+                w << "The licence is past its validity but marked Active.";
+            return w;
+        };
+    }
+    else if (key == "rs_source") {
+        s.agreement = "RS"; s.code = "4.2"; s.title = "Sealed Source Register";
+        s.legalRef = kRsLegal + QStringLiteral("; IAEA RS-G-1.9 (categorization); NSS 11 (security levels)");
+        s.description = "One line per sealed source. AIR decays the activity to today, works out A/D and the IAEA "
+                        "category from the radionuclide's D-value (IAEA EPR-D-VALUES 2006) and the security level. "
+                        "Category 1 and 2 sources are flagged.";
+        s.fields = {
+            F("source_id", "Source serial / ID", FieldType::Text, true),
+            T(F("nuclide", "Radionuclide", FieldType::EditableChoice, true, true, RadioSources::nuclideNames()),
+              "Choose from the list so AIR can work out decay and the category."),
+            F("activity", "Activity", FieldType::Decimal, true, true, {}, QString(), 4),
+            F("unit", "Unit", FieldType::Choice, true, true, RadioSources::activityUnits()),
+            F("ref_date", "Activity reference date", FieldType::Date, true),
+            F("manufacturer", "Manufacturer", FieldType::Text),
+            F("model", "Source model", FieldType::Text, false, false),
+            F("device", "Device / container and serial", FieldType::Text),
+            F("practice", "Practice", FieldType::EditableChoice, true, true, rsPractices()),
+            F("licensee", "Licensee", FieldType::Text, true),
+            F("licence_no", "Licence no.", FieldType::Text),
+            F("location", "Site / storage location", FieldType::Text, true),
+            F("received", "Received on", FieldType::Date),
+            F("status", "Status", FieldType::Choice, true, true, rsSourceStatus()),
+            F("notes", "Remarks", FieldType::MultiLine, false, false),
+        };
+        s.computed = {
+            {"Activity today", [](const QVariantMap &p) { return RadioSources::formatBq(rsActivityToday(p)); }, nullptr},
+            {"A/D", [](const QVariantMap &p) {
+                 const double ad = RadioSources::aOverD(rsActivityToday(p), str(p, "nuclide"));
+                 return ad < 0 ? QString("—") : QString::number(ad, 'g', 3); }, nullptr},
+            {"Category", [](const QVariantMap &p) { return RadioSources::categoryText(rsCategory(p)); },
+             [](const QVariantMap &p) { const int c = rsCategory(p); return c == 1 || c == 2; }},
+            {"Security level", [](const QVariantMap &p) {
+                 const int c = rsCategory(p);
+                 return c == 1 ? QString("A") : c == 2 ? QString("B") : c == 3 ? QString("C")
+                      : c > 3 ? QString("Prudent management") : QString("—"); }, nullptr},
+        };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            if (!RadioSources::nuclide(str(p, "nuclide"), nullptr))
+                w << "The radionuclide is not in AIR's list: decay and category cannot be worked out.";
+            if (dateOf(p, "ref_date") > QDate::currentDate()) w << "The activity reference date is in the future.";
+            if (num(p, "activity") <= 0) w << "Enter the activity of the source.";
+            return w;
+        };
+    }
+    else if (key == "rs_movement") {
+        s.agreement = "RS"; s.code = "4.3"; s.title = "Source Movements";
+        s.legalRef = kRsLegal + QStringLiteral("; Code of Conduct paras. 23-29");
+        s.description = "Every receipt, transfer, import, export, move between sites, return to the supplier and "
+                        "disposal of a source. Imports and exports of Category 1 and 2 sources also need the "
+                        "notification or consent recorded in 4.4.";
+        s.fields = {
+            F("date", "Date", FieldType::Date, true),
+            F("type", "Movement", FieldType::Choice, true, true, rsMovementTypes()),
+            F("source_id", "Source serial / ID", FieldType::Text, true),
+            F("nuclide", "Radionuclide", FieldType::EditableChoice, true, true, RadioSources::nuclideNames()),
+            F("activity", "Activity on the date", FieldType::Decimal, true, true, {}, QString(), 4),
+            F("unit", "Unit", FieldType::Choice, true, true, RadioSources::activityUnits()),
+            F("from", "From (licensee / site)", FieldType::Text, true),
+            F("to", "To (licensee / site)", FieldType::Text, true),
+            F("country", "Country (import / export)", FieldType::Country),
+            F("authorization", "Authorization / consent reference", FieldType::Text),
+            F("transport", "Transport document", FieldType::Text, false, false),
+            F("notes", "Remarks", FieldType::MultiLine, false, false),
+        };
+        s.computed = {
+            {"Category", [](const QVariantMap &p) { return RadioSources::categoryText(rsCategory(p, false)); },
+             [](const QVariantMap &p) { const int c = rsCategory(p, false); return c == 1 || c == 2; }},
+            {"Requirement", [](const QVariantMap &p) {
+                 const QString t = str(p, "type");
+                 if (!t.startsWith("Import") && !t.startsWith("Export") && !t.startsWith("Return"))
+                     return QString("Licensee records; regulatory body informed");
+                 return RadioSources::importExportRequirement(rsCategory(p, false)); },
+             [](const QVariantMap &p) {
+                 const QString t = str(p, "type");
+                 const int c = rsCategory(p, false);
+                 return (t.startsWith("Import") || t.startsWith("Export") || t.startsWith("Return"))
+                        && (c == 1 || c == 2) && str(p, "authorization").isEmpty(); }},
+        };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            const QString t = str(p, "type");
+            const bool cross = t.startsWith("Import") || t.startsWith("Export") || t.startsWith("Return");
+            if (cross && str(p, "country").isEmpty()) w << "An import or export needs the other country.";
+            const int c = rsCategory(p, false);
+            if (cross && (c == 1 || c == 2))
+                w << QString("Category %1 source: record the notification%2 in 4.4 and its reference here.")
+                         .arg(c).arg(c == 1 ? " and the importing State's consent" : "");
+            return w;
+        };
+    }
+    else if (key == "rs_import_export") {
+        s.agreement = "RS"; s.code = "4.4"; s.title = "Import and Export Notifications and Consents";
+        s.legalRef = QStringLiteral("Code of Conduct on the Safety and Security of Radioactive Sources; "
+                                    "Guidance on the Import and Export of Radioactive Sources");
+        s.description = "Category 1: the exporting State asks the importing State for consent and notifies it at "
+                        "least 7 days before each shipment. Category 2: notification at least 7 days before "
+                        "shipment. AIR checks the dates against the category of the sources.";
+        s.fields = {
+            F("direction", "Direction", FieldType::Choice, true, true, {"Export", "Import"}),
+            F("country", "Other State", FieldType::Country, true),
+            F("counterpart", "Recipient / supplier", FieldType::Text, true),
+            F("nuclide", "Radionuclide", FieldType::EditableChoice, true, true, RadioSources::nuclideNames()),
+            F("activity", "Activity per source", FieldType::Decimal, true, true, {}, QString(), 4),
+            F("unit", "Unit", FieldType::Choice, true, true, RadioSources::activityUnits()),
+            F("sources", "Number of sources", FieldType::Integer, true),
+            F("consent_requested", "Consent requested on", FieldType::Date),
+            F("consent_received", "Consent received on", FieldType::Date),
+            F("notified", "Notification sent / received on", FieldType::Date),
+            F("shipment", "Shipment date", FieldType::Date, true),
+            F("reference", "Reference", FieldType::Text),
+            F("status", "Status", FieldType::Choice, true, true,
+              {"Planned", "Consent requested", "Consent granted", "Notified", "Shipped", "Received", "Cancelled"}),
+            F("notes", "Remarks", FieldType::MultiLine, false, false),
+        };
+        s.computed = {
+            {"Category", [](const QVariantMap &p) { return RadioSources::categoryText(rsCategory(p, false)); }, nullptr},
+            {"Compliance", [](const QVariantMap &p) { return rsImportExportCompliance(p); },
+             [](const QVariantMap &p) { return !rsImportExportCompliance(p).startsWith("OK"); }},
+        };
+        s.check = [](const QVariantMap &p) {
+            const QString c = rsImportExportCompliance(p);
+            return c.startsWith("OK") ? QStringList() : QStringList{c};
+        };
+    }
+    else if (key == "rs_incident") {
+        s.agreement = "RS"; s.code = "4.5"; s.title = "Lost, Stolen, Found or Damaged Sources";
+        s.legalRef = kRsLegal + QStringLiteral("; Code of Conduct paras. 13-14; IAEA ITDB / USIE where applicable");
+        s.description = "Report a lost, stolen or damaged source, or an orphan source found, to the regulatory body at "
+                        "once. Events with possible effects abroad are notified to the IAEA and the States concerned.";
+        s.fields = {
+            F("date", "Discovered on", FieldType::Date, true),
+            F("type", "Event", FieldType::Choice, true, true,
+              {"Lost", "Stolen", "Found (orphan source)", "Damaged / leaking", "Unauthorized possession or use", "Other"}),
+            F("source_id", "Source serial / ID", FieldType::Text),
+            F("nuclide", "Radionuclide", FieldType::EditableChoice, false, true, RadioSources::nuclideNames()),
+            F("activity", "Activity (if known)", FieldType::Decimal, false, true, {}, QString(), 4),
+            F("unit", "Unit", FieldType::Choice, false, true, RadioSources::activityUnits()),
+            F("location", "Location", FieldType::Text, true),
+            F("reported", "Reported to the regulatory body on", FieldType::Date),
+            F("police", "Police / other authority reference", FieldType::Text),
+            F("international", "International notification", FieldType::Choice, false, true,
+              {"Not required", "IAEA (USIE) notified", "IAEA ITDB reported", "Neighbouring State informed"}),
+            F("recovered", "Recovered / made safe on", FieldType::Date),
+            F("status", "Status", FieldType::Choice, true, true, {"Open", "Recovered", "Closed"}),
+            F("description", "What happened and the action taken", FieldType::MultiLine, true, false),
+        };
+        s.computed = {
+            {"Category", [](const QVariantMap &p) { return RadioSources::categoryText(rsCategory(p, false)); }, nullptr},
+            {"Reporting", [](const QVariantMap &p) {
+                 const QDate d = dateOf(p, "date"), r = dateOf(p, "reported");
+                 if (!r.isValid()) return QString("Not yet reported");
+                 const qint64 days = d.isValid() ? d.daysTo(r) : 0;
+                 return days <= 1 ? QString("Reported at once") : QString("Reported after %1 days").arg(days); },
+             [](const QVariantMap &p) {
+                 const QDate d = dateOf(p, "date"), r = dateOf(p, "reported");
+                 return !r.isValid() || (d.isValid() && d.daysTo(r) > 1); }},
+        };
+        s.check = [](const QVariantMap &p) {
+            QStringList w;
+            if (str(p, "reported").isEmpty()) w << "The event must be reported to the regulatory body at once.";
+            if (str(p, "status") == "Recovered" && str(p, "recovered").isEmpty()) w << "Enter the date it was recovered.";
+            return w;
+        };
+    }
+    else if (key == "rs_inventory") {
+        s.agreement = "RS"; s.code = "4.6"; s.title = "Annual Source Inventory";
+        s.legalRef = kRsLegal;
+        s.description = "Each licensee's yearly physical check of its sources, declared to the regulatory body. AIR "
+                        "compares the number found with the sources held by the licensee in the register (4.2).";
+        s.fields = {
+            F("year", "Year", FieldType::Integer, true),
+            F("licensee", "Licensee", FieldType::Text, true),
+            F("licence_no", "Licence no.", FieldType::Text),
+            F("verified", "Physical check on", FieldType::Date, true),
+            F("found", "Sources found", FieldType::Integer, true),
+            F("submitted", "Declared to the regulatory body on", FieldType::Date),
+            F("statement", "Statement / discrepancies", FieldType::MultiLine, false, false),
+        };
+        s.computed = {
+            {"In register", [](const QVariantMap &p) { return QString::number(rsHeldBy(str(p, "licensee"))); }, nullptr},
+            {"Check", [](const QVariantMap &p) {
+                 const int n = rsHeldBy(str(p, "licensee"));
+                 return n == p.value("found").toInt() ? QString("OK") : QString("Register has %1").arg(n); },
+             [](const QVariantMap &p) { return rsHeldBy(str(p, "licensee")) != p.value("found").toInt(); }},
+        };
+    }
+    else if (key == "rs_correspondence") {
+        s.agreement = "RS"; s.code = "4.7"; s.title = "Regulatory Communications";
+        s.legalRef = kRsLegal;
+        s.description = "Letters, inspection findings, requests and notices between the licensees and the regulatory "
+                        "body, with the response each one needs and when.";
+        s.fields = {
+            F("received", "Date", FieldType::Date, true),
+            F("direction", "Direction", FieldType::Choice, true, true,
+              {"From the regulatory body", "To the regulatory body"}),
+            F("licensee", "Licensee", FieldType::Text, true),
+            F("type", "Communication", FieldType::EditableChoice, true, true,
+              {"Inspection finding", "Request for information", "Enforcement notice", "Application",
+               "Notification", "Other"}),
+            F("reference", "Reference", FieldType::Text),
+            F("subject", "Subject", FieldType::Text, true),
+            F("due", "Response due", FieldType::Date),
+            F("responded", "Responded on", FieldType::Date),
+            F("status", "Status", FieldType::Choice, true, true, {"Open", "Responded", "No response required", "Closed"}),
+            F("notes", "Action taken / remarks", FieldType::MultiLine, false, false),
+        };
+        s.computed = {
+            {"Response", [](const QVariantMap &p) {
+                 if (!str(p, "responded").isEmpty()) return QString("Responded");
+                 const QDate d = dateOf(p, "due");
+                 return d.isValid() ? QString("Due %1").arg(iso(d)) : QString("—"); },
+             [](const QVariantMap &p) {
+                 return str(p, "status") == "Open" && str(p, "responded").isEmpty() && overdue(dateOf(p, "due")); }},
         };
     }
     return s;

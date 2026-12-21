@@ -2,6 +2,7 @@
 #define SYSTEMSETTINGSWIDGET_H
 
 #include <QWidget>
+#include <QLabel>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QCheckBox>
@@ -22,6 +23,8 @@ private:
     void load();
     QComboBox *comboState;
     QLineEdit *txtAuthority, *txtFacility, *txtSqpDue;
+    QLineEdit *txtExchangeKey = nullptr;
+    QLabel *lblInstallation = nullptr;
     QComboBox *comboRegime;
     QCheckBox *chkAP, *chkApDate, *chkCsaDate;
     QDateEdit *dateApEif, *dateCsaEif;

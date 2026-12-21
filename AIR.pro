@@ -3,7 +3,7 @@ TARGET = AIR
 QT += core gui widgets sql printsupport svg
 
 CONFIG += c++17
-VERSION = 2.5.1
+VERSION = 2.6.0
 
 # Source Directories
 INCLUDEPATH += src \
@@ -19,6 +19,9 @@ HEADERS += \
     src/core/Safeguards.h \
     src/core/IaeaForms.h \
     src/core/Code10Forms.h \
+    src/core/RadioSources.h \
+    src/core/Submissions.h \
+    src/ui/views/SubmissionsWidget.h \
     src/ui/views/RegulatorFormWidget.h \
     src/db/DatabaseManager.h \
     src/db/UserDatabaseManager.h \
@@ -53,6 +56,9 @@ SOURCES += \
     src/core/Safeguards.cpp \
     src/core/IaeaForms.cpp \
     src/core/Code10Forms.cpp \
+    src/core/RadioSources.cpp \
+    src/core/Submissions.cpp \
+    src/ui/views/SubmissionsWidget.cpp \
     src/ui/views/RegulatorFormWidget.cpp \
     src/db/DatabaseManager.cpp \
     src/db/UserDatabaseManager.cpp \

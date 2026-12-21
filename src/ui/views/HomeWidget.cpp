@@ -17,6 +17,7 @@
 #include "../../core/Session.h"
 #include "../../modules/ModuleSpec.h"
 #include "RegulatorFormWidget.h"
+#include "../../core/Submissions.h"
 
 HomeWidget::HomeWidget(QWidget *parent) : QWidget(parent) {
     setupUI();
@@ -214,6 +215,24 @@ void HomeWidget::refreshCards() {
     integ += tampered == 0
         ? QString("<span style='color:#27ae60; font-weight:bold;'>&#10004; All signed records verified</span>")
         : QString("<span style='color:#c0392b; font-weight:bold;'>&#10008; %1 record(s) altered outside AIR</span>").arg(tampered);
+    // Submissions to the regulatory body: what waits for the reviewer, and
+    // what came back to the operator.
+    if (session.canReview()) {
+        const int waiting = Submissions::countWithStatus({Submissions::Status::Submitted, Submissions::Status::UnderReview});
+        const int toSend = Submissions::countWithStatus({Submissions::Status::Accepted});
+        integ += QString("<br><b>Regulatory review:</b> %1").arg(waiting == 0 && toSend == 0
+            ? QString("<span style='color:#27ae60;'>nothing waiting</span>")
+            : QString("<span style='color:#e67e22; font-weight:bold;'>%1 to review</span>, %2 accepted to send to the IAEA")
+                  .arg(waiting).arg(toSend));
+    } else if (session.canWrite()) {
+        const QString a = session.operatorAgreement();
+        const int returned = Submissions::countWithStatus({Submissions::Status::Returned}, a);
+        const int inReview = Submissions::countWithStatus({Submissions::Status::Submitted, Submissions::Status::UnderReview}, a);
+        integ += QString("<br><b>Submissions:</b> %1%2 with the regulatory body")
+                     .arg(returned ? QString("<span style='color:#c0392b; font-weight:bold;'>%1 returned to you</span>, ")
+                                         .arg(returned) : QString())
+                     .arg(inReview);
+    }
     cardIntegrity->setText(integ);
 
     // Deadlines
@@ -242,6 +261,13 @@ void HomeWidget::refreshCards() {
                      : Theme::stateName().toHtmlEscaped());
     headAgreements->setText(agreement.isEmpty() ? QStringLiteral("Safeguards Agreements")
                                                 : QString("%1 Status").arg(agreement));
+    if (agreement == Agreements::RS) {
+        headAgreements->setText(QStringLiteral("Radioactive Sources"));
+        agr += "<b>Your role:</b> Source Licensee — licences, sealed sources, movements, import/export, "
+               "incidents and the annual inventory (4.1–4.7), submitted to the regulatory body";
+        cardAgreements->setText(agr);
+        return;
+    }
     if (agreement == Agreements::AP) {
         agr += QString("<b>Additional Protocol:</b> %1<br>").arg(ap ? "in force" : "not in force");
         agr += "<b>Your role:</b> AP Operator — Article 2 declarations (3.1–3.12)";
@@ -250,8 +276,8 @@ void HomeWidget::refreshCards() {
     }
     if (session.isSsi()) {
         agr += QString("<b>Regime:</b> %1<br>").arg(Safeguards::regimeText(regime));
-        agr += "<b>Your role:</b> State Safeguards Inspector (regulatory body) — the State's ICR, PIR and MBR "
-               "to the IAEA, built from the facilities' ICD, PIL and MBR";
+        agr += "<b>Your role:</b> State Safeguards Inspector (regulatory body) — reviews the operators' submissions "
+               "(Regulatory Review) and the State's ICR, PIR and MBR to the IAEA, built from the facilities' ICD, PIL and MBR";
         cardAgreements->setText(agr);
         return;
     }
@@ -282,7 +308,8 @@ void HomeWidget::refreshCards() {
 
 void HomeWidget::refreshOverview(const QString &agreement) {
     overviewHeader->setText(QString("<h2>%1 Registers and Declarations</h2>")
-                            .arg(agreement == Agreements::SQP ? "Small Quantities Protocol" : "Additional Protocol"));
+                            .arg(agreement == Agreements::SQP ? "Small Quantities Protocol"
+                                 : agreement == Agreements::RS ? "Radioactive Sources" : "Additional Protocol"));
     overviewTable->setRowCount(0);
     for (const QString &key : ModuleCatalog::keys()) {
         const ModuleSpec spec = ModuleCatalog::spec(key);

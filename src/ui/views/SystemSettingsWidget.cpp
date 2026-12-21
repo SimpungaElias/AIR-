@@ -6,6 +6,8 @@
 #include <QHBoxLayout>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QCheckBox>
+#include "../../core/Submissions.h"
 #include <QLabel>
 #include <QPushButton>
 #include <QMessageBox>
@@ -115,6 +117,28 @@ SystemSettingsWidget::SystemSettingsWidget(QWidget *parent) : QWidget(parent) {
     g2->setColumnStretch(1, 1);
     lay->addWidget(agr);
 
+    // Operators and the regulatory body on different computers exchange
+    // signed files; the key seals them (HMAC-SHA256).
+    QGroupBox *exch = new QGroupBox("Data Exchange with the Regulatory Body");
+    exch->setStyleSheet(Theme::GB_STYLE);
+    QGridLayout *gx = new QGridLayout(exch);
+    txtExchangeKey = new QLineEdit;
+    txtExchangeKey->setEchoMode(QLineEdit::Password);
+    txtExchangeKey->setPlaceholderText("The same key on the regulatory body's and the operators' computers");
+    QCheckBox *showKey = new QCheckBox("Show");
+    connect(showKey, &QCheckBox::toggled, this, [this](bool on) {
+        txtExchangeKey->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password);
+    });
+    gx->addWidget(new QLabel("Exchange key:"), 0, 0);
+    gx->addWidget(txtExchangeKey, 0, 1);
+    gx->addWidget(showKey, 0, 2);
+    lblInstallation = new QLabel;
+    lblInstallation->setStyleSheet("color: #666; font-size: 9pt;");
+    lblInstallation->setWordWrap(true);
+    gx->addWidget(lblInstallation, 1, 0, 1, 3);
+    gx->setColumnStretch(1, 1);
+    lay->addWidget(exch);
+
     QHBoxLayout *btns = new QHBoxLayout;
     btns->addStretch();
     QPushButton *btnSave = new QPushButton("Save Settings");
@@ -130,6 +154,11 @@ SystemSettingsWidget::SystemSettingsWidget(QWidget *parent) : QWidget(parent) {
 }
 
 void SystemSettingsWidget::load() {
+    txtExchangeKey->setText(QSettings().value("Exchange/key").toString());
+    lblInstallation->setText(QString("This computer: <b>%1</b>. The regulatory body gives the exchange key to each "
+                                     "operator; exchange files (.airx) sealed with another key, or changed on the way, "
+                                     "are refused. Leave it empty only when everyone works on this computer.")
+                                 .arg(Submissions::installationId()));
     QSettings s;
     const int idx = comboState->findData(s.value("Org/stateCode").toString());
     comboState->setCurrentIndex(idx);
@@ -182,6 +211,10 @@ void SystemSettingsWidget::save() {
     s.setValue("Org/sqpAnnualDue", txtSqpDue->text());
     s.setValue("Org/apInForce", chkAP->isChecked());
     s.setValue("Org/apEntryIntoForce", chkApDate->isChecked() ? dateApEif->date().toString("yyyy-MM-dd") : QString());
+    if (s.value("Exchange/key").toString() != txtExchangeKey->text()) {
+        s.setValue("Exchange/key", txtExchangeKey->text());
+        DatabaseManager::instance().logAudit("SETTINGS", "Data exchange", "Exchange key changed");
+    }
     DatabaseManager::instance().logAudit("SETTINGS", "System settings",
         QString("State %1, regime %2, AP %3").arg(code, comboRegime->currentText(), chkAP->isChecked() ? "yes" : "no"));
     QMessageBox::information(this, "Settings Saved", "The system settings have been saved.");

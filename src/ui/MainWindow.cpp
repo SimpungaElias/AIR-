@@ -20,6 +20,7 @@
 #include "views/SystemSettingsWidget.h"
 #include "views/TabbedPage.h"
 #include "views/RegulatorFormWidget.h"
+#include "views/SubmissionsWidget.h"
 
 #include "dialogs/AIR_SplashScreen.h"
 #include "dialogs/ChangePasswordDialog.h"
@@ -127,6 +128,27 @@ void MainWindow::buildPages() {
     for (int i = 0; i < apKeys.size(); ++i) apPages[i] = record(apKeys[i]);
     DeclarationCalendarWidget *calendar = new DeclarationCalendarWidget();
     apPages[12] = calendar;
+    apPages[13] = record("ap_functional");
+
+    // ── Radioactive sources ────────────────────────────────────────────────
+    const QStringList rsKeys = {"rs_authorization", "rs_source", "rs_movement", "rs_import_export",
+                                "rs_incident", "rs_inventory", "rs_correspondence"};
+    for (int i = 0; i < rsKeys.size(); ++i) rsPages[i] = record(rsKeys[i]);
+
+    // ── Submissions and the regulatory review ──────────────────────────────
+    const QStringList subAgreements = {Agreements::SQP, Agreements::CSA, Agreements::AP, Agreements::RS};
+    for (int i = 0; i < 4; ++i) {
+        SubmissionsWidget *w = new SubmissionsWidget(subAgreements[i], false);
+        connect(w, &SubmissionsWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
+        submissionPages[i] = w;
+    }
+    SubmissionsWidget *review = new SubmissionsWidget(QString(), true);
+    connect(review, &SubmissionsWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
+    // An imported CSA submission feeds the regulator's ICR, PIR and MBR.
+    connect(review, &SubmissionsWidget::dataChanged, this, [this]() {
+        for (QWidget *p : regulatorPages) static_cast<RegulatorFormWidget*>(p)->refresh();
+    });
+    reviewPage = review;
     connect(calendar, &DeclarationCalendarWidget::dataChanged, homeWidget, &HomeWidget::refreshData);
 
     // ── Regulator (State Safeguards Inspector): Code 10 reports ────────────
@@ -145,6 +167,9 @@ void MainWindow::buildPages() {
     for (QWidget *p : sqpPages) { addPage(p); connectDataSignals(p); }
     for (QWidget *p : csaPages) { addPage(p); connectDataSignals(p); }
     for (QWidget *p : apPages)  { addPage(p); connectDataSignals(p); }
+    for (QWidget *p : rsPages)  { addPage(p); connectDataSignals(p); }
+    for (QWidget *p : submissionPages) addPage(p);
+    addPage(reviewPage);
     for (QWidget *p : regulatorPages) addPage(p);
     for (QWidget *p : {auditPage, static_cast<QWidget*>(adminWidget), static_cast<QWidget*>(backupWidget), settingsPage})
         addPage(p);
@@ -179,6 +204,7 @@ void MainWindow::buildPages() {
     for (int i = 0; i < 9; ++i) addMenuEntry(sqpMenu, btnSQP, sqpLabels[i], sqpPages[i]);
     sqpMenu->addSeparator();
     addMenuEntry(sqpMenu, btnSQP, "Declaration Calendar", apPages[12]);
+    submissionActions << addMenuEntry(sqpMenu, btnSQP, "Submissions to the Regulator", submissionPages[0]);
 
     QMenu *csaMenu = createMenu(btnCSA, QString());
     csaMenuHeading = csaMenu->addAction("Comprehensive Safeguards Agreement (CSA)");
@@ -192,6 +218,9 @@ void MainWindow::buildPages() {
     for (int i = 0; i < 10; ++i) csaFacilityActions << addMenuEntry(csaMenu, btnCSA, csaLabels[i], csaPages[i]);
     csaFacilityActions << csaMenu->addSeparator();
     csaFacilityActions << addMenuEntry(csaMenu, btnCSA, "Declaration Calendar", apPages[12]);
+    QAction *csaSub = addMenuEntry(csaMenu, btnCSA, "Submissions to the Regulator", submissionPages[1]);
+    csaFacilityActions << csaSub;
+    submissionActions << csaSub;
     // The regulator's reports to the IAEA, built from the facility's records.
     csaRegulatorActions << csaMenu->addSeparator();
     QAction *regHeading = csaMenu->addAction("State Safeguards Inspector — reports to the IAEA (Code 10)");
@@ -212,7 +241,22 @@ void MainWindow::buildPages() {
     for (int i = 0; i < 13; ++i) {
         if (i == 10 || i == 12) apMenu->addSeparator();
         addMenuEntry(apMenu, btnAP, apLabels[i], apPages[i]);
+        if (i == 8) addMenuEntry(apMenu, btnAP, "3.14  Functionally Related Activities — Art. 2.b.(ii)", apPages[13]);
     }
+    submissionActions << addMenuEntry(apMenu, btnAP, "Submissions to the Regulator", submissionPages[2]);
+
+    QMenu *rsMenu = createMenu(btnRS, "Radioactive Sources — national register and controls");
+    const QStringList rsLabels = {"4.1  Licences and Authorizations", "4.2  Sealed Source Register",
+                                  "4.3  Source Movements", "4.4  Import and Export Notifications",
+                                  "4.5  Lost, Stolen, Found or Damaged Sources", "4.6  Annual Source Inventory",
+                                  "4.7  Regulatory Communications"};
+    for (int i = 0; i < 7; ++i) addMenuEntry(rsMenu, btnRS, rsLabels[i], rsPages[i]);
+    rsMenu->addSeparator();
+    submissionActions << addMenuEntry(rsMenu, btnRS, "Submissions to the Regulator", submissionPages[3]);
+
+    connect(btnReview, &QPushButton::clicked, [this]() {
+        if (Session::instance().canReview()) showPage(reviewPage, btnReview);
+    });
 
     QMenu *adminMenu = createMenu(btnAdmin, QString());
     addMenuEntry(adminMenu, btnAdmin, "User Management", adminWidget);
@@ -292,6 +336,8 @@ void MainWindow::setUserRole(const QString &role) {
         {btnSQP, session.canView(Agreements::SQP)},
         {btnCSA, session.canView(Agreements::CSA)},
         {btnAP, session.canView(Agreements::AP)},
+        {btnRS, session.canView(Agreements::RS)},
+        {btnReview, session.canReview()},
         {btnAudit, session.canViewAudit()},
         {btnAdmin, session.isAdmin()}};
     // Rebuild the navigation row from the visible buttons so they stay evenly spaced.
@@ -317,6 +363,8 @@ void MainWindow::setUserRole(const QString &role) {
     // With the facility pages above, a separator and a heading set the reports apart.
     csaRegulatorActions[0]->setVisible(regulator && facility);
     csaRegulatorActions[1]->setVisible(regulator && facility);
+    // Operators and the Admin submit to the regulatory body; the inspectors do not.
+    for (QAction *a : submissionActions) a->setVisible(session.canWrite());
     csaMenuHeading->setText(session.isSsi()
         ? QStringLiteral("CSA — State Safeguards Inspector (regulatory body)")
         : QStringLiteral("Comprehensive Safeguards Agreement (CSA)"));
@@ -326,7 +374,7 @@ void MainWindow::setUserRole(const QString &role) {
 
     QString access;
     if (session.isOperator()) access = QString(" (%1 pages only)").arg(session.operatorAgreement());
-    else if (session.isSsi()) access = QStringLiteral(" (regulator's ICR, PIR, MBR)");
+    else if (session.isSsi()) access = QStringLiteral(" (regulatory body: review, ICR, PIR, MBR)");
     else if (!session.canWrite()) access = QStringLiteral(" (read-only)");
     lblUser->setText(QString("Signed in as <b>%1</b> &nbsp;·&nbsp; %2%3")
                      .arg(session.username().toHtmlEscaped(), role.toHtmlEscaped(), access));
@@ -396,6 +444,10 @@ void MainWindow::setupHeader(QVBoxLayout *layout) {
     btnCSA->setToolTip("Comprehensive Safeguards Agreement (INFCIRC/153)");
     btnAP = createNavButton("AP");
     btnAP->setToolTip("Additional Protocol (INFCIRC/540)");
+    btnRS = createNavButton("Sources");
+    btnRS->setToolTip("Radioactive sources: licences, source register, movements, import/export, incidents");
+    btnReview = createNavButton("Regulatory Review");
+    btnReview->setToolTip("The operators' submissions: review, complete, accept or return, send to the IAEA");
     btnAudit = createNavButton("Audit Trail");
     btnAdmin = createNavButton("Administration");
 
@@ -406,6 +458,10 @@ void MainWindow::setupHeader(QVBoxLayout *layout) {
     navLay->addWidget(btnCSA);
     navLay->addStretch();
     navLay->addWidget(btnAP);
+    navLay->addStretch();
+    navLay->addWidget(btnRS);
+    navLay->addStretch();
+    navLay->addWidget(btnReview);
     navLay->addStretch();
     navLay->addWidget(btnAudit);
     navLay->addStretch();
