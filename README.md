@@ -2,13 +2,15 @@
 
 **AIR** is a cross-platform desktop application for **Nuclear Material Accounting and Control (NMAC)**. It is built in C++ with the Qt framework. It keeps the State's nuclear material records, prepares the reports and declarations required under its safeguards agreements with the IAEA, and shows what is due and when.
 
-AIR is organised around the three safeguards instruments a State may have in force. Report formats and time limits follow the IAEA guidance for States: *Services Series 21* (Guidance for States Implementing Comprehensive Safeguards Agreements and Additional Protocols) and *Services Series 22* (Safeguards Implementation Practices Guide for States with Small Quantities Protocols).
+AIR is organised around the three safeguards instruments a State may have in force, plus the national control of radioactive sources. Operators record their data and submit it to the regulatory body, which reviews it, completes what the IAEA format still needs, accepts or returns it, and records when it was sent to the IAEA. Report formats and time limits follow the IAEA guidance for States: *Services Series 21* (Guidance for States Implementing Comprehensive Safeguards Agreements and Additional Protocols) and *Services Series 22* (Safeguards Implementation Practices Guide for States with Small Quantities Protocols).
 
 | Menu | Instrument | Legal basis |
 |---|---|---|
 | **SQP** | Small Quantities Protocol (original or modified text) | INFCIRC/153 paras. 34, 37, 62; GOV/INF/276/Mod.1 |
 | **CSA** | Comprehensive Safeguards Agreement | INFCIRC/153 (Corrected), Subsidiary Arrangements Code 10 |
 | **AP** | Additional Protocol | INFCIRC/540 (Corrected) |
+| **Sources** | Radioactive sources (national register and controls) | IAEA GSR Part 3; Code of Conduct on the Safety and Security of Radioactive Sources and its Import/Export Guidance; RS-G-1.9 |
+| **Regulatory Review** | The regulatory body's review of every submission | — |
 
 ---
 
@@ -95,17 +97,42 @@ Choose the MBA, the period (or the inventory date) and the report number. The li
 | 3.7 Intermediate and High-Level Waste | 2.a.(viii), 3.e (declared 180 days before processing) |
 | 3.8 Annex II Equipment and Material | 2.a.(ix), 3.d (quarterly, within 60 days); import confirmations within 60 days of a request |
 | 3.9 Ten-Year Fuel-Cycle Plans | 2.a.(x) — from exploration to feasibility study, approved, cancelled |
+| 3.14 Functionally Related Activities | 2.b.(ii) — on a specific IAEA request: activities, and who carries them out, at locations outside a site that the IAEA considers might be functionally related to it |
 | 3.10 Complementary Access Log | Arts. 4–6 — 24-hour or 2-hour notice checked |
 | 3.11 IAEA Communications and Responses | Art. 2.c and 4.d letters, complementary access notices, requests, visas and designations |
 | 3.12 Declaration Checklist | Every article answered (updated information, no change, nothing to declare); AIR compares the answer with the register lines for the year |
 | 3.13 Declaration Calendar | Every deadline that applies to the State: initial reports (30 days after the month of entry into force), design and LOF information, AP initial and annual (15 May) declarations, quarterly Annex II reports, waste notices, monthly ICRs, the MBR (30 days after the physical inventory), SQP annual updates and export/import reports, special reports (72 hours), transfer notifications and replies to the IAEA. Each is shown as submitted, due soon or overdue. |
+
+### 4. Radioactive Sources
+Radioactive sources are not nuclear material under the safeguards agreements; they are controlled by the national regulatory body. The **Sources** menu is used by licensees (role *Source Licensee*) and reviewed by the regulatory body.
+
+| Page | Content |
+|---|---|
+| 4.1 Licences and Authorizations | Licensee, licence number, practice, highest category authorized, sites, radiation protection officer, validity; licences expiring within 60 days are flagged |
+| 4.2 Sealed Source Register | One line per source: serial, radionuclide, activity and reference date, device, practice, licensee, location, status. AIR decays the activity to today, works out A/D with the radionuclide's D-value (IAEA EPR-D-VALUES 2006), the IAEA category 1–5 (RS-G-1.9) and the security level A/B/C (NSS 11) |
+| 4.3 Source Movements | Receipts, transfers, imports, exports, returns to the supplier, moves between sites, disused sources and disposal; Category 1–2 imports and exports need an authorization reference |
+| 4.4 Import and Export Notifications | Code of Conduct Guidance: Category 1 — consent of the importing State and notification at least 7 days before shipment; Category 2 — notification at least 7 days before; AIR checks the dates |
+| 4.5 Lost, Stolen, Found or Damaged Sources | The event, the source, when it was reported to the regulatory body (flagged when not at once), police reference, international notification (IAEA USIE / ITDB), recovery |
+| 4.6 Annual Source Inventory | Each licensee's yearly physical check, compared with the sources it holds in the register |
+| 4.7 Regulatory Communications | Inspection findings, requests, notices and applications, with response dates |
+
+D-values and half-lives are built in for 38 radionuclides commonly found in sealed sources. Check them against the current IAEA publication before relying on a category.
+
+### 5. Submissions and the regulatory review
+- **Submit to Regulator** on every SQP, CSA, AP and Sources page sends the lines not yet with the regulatory body (new, returned or changed since). AIR lists what the IAEA format still lacks in each line (required fields and the page's own checks) before sending. The CSA operator submits the **ICD, PIL and MBR** of an MBA for a period from *CSA ▸ Submissions to the Regulator*.
+- While a submission is *Submitted* or *Under review*, its lines are locked: they can be changed again once it is accepted or returned.
+- **Regulatory Review** (State Safeguards Inspector, Admin) lists every submission with what is still missing. The inspector opens one, double-clicks a cell to complete or correct it — the addition is kept apart from the operator's value and shaded green — and then **returns** it with comments or **accepts** it, and later **marks it sent to the IAEA** with the date and reference. Every step needs the inspector's password and is written to the audit trail.
+- Each operator page shows the review status of every line (*Not submitted, Submitted, Under review, Returned, Accepted, Sent to IAEA*, and "changed since" when a line was edited after it was sent). Operators follow their submissions and the regulator's comments under *Submissions to the Regulator* in their menu; the Home page shows what was returned and what is waiting.
+- **Operators and the regulatory body on different computers** exchange files (.airx). The operator uses *Save Exchange File*; the regulatory body uses *Import Submission File*, reviews, and uses *Save Decision File*; the operator uses *Import Decision File*. Files are sealed with HMAC-SHA256 using the exchange key set in *System Settings ▸ Data Exchange* (the same key on every computer): a file changed on the way, or sealed with another key, is refused. An imported CSA submission also feeds the regulator's ICR, PIR and MBR (R.1–R.3).
+- An accepted submission can be exported as a PDF report (with the regulator's completions marked) and, for pages with an IAEA form, in the layout of that form.
+- **Electronic formats for the IAEA:** AIR prints the reports in the IAEA layouts (PDF). Files for electronic submission (the Code 10 electronic format accepted through the IAEA State Declarations Portal, and AP declarations for the IAEA Protocol Reporter) will be added once the IAEA's specifications for them are available to the project.
 
 ### Shared functions
 - **Home dashboard**, specific to each role: data-integrity status, upcoming declarations and agreement status. The State Safeguards Inspector and the Admin see the regulator's ICR, PIR and MBR (display only; editing and signing are on CSA ▸ R.1–R.3); the CSA Operator sees the facility's ICD, PIL and MBR; the Inspector sees previews of the ledger and the MBR; SQP and AP Operators see an overview of their own registers.
 - **Material codes** (Code 10), and **PDF / CSV export** of every register and report.
 - **Tables** size their columns to the entries and headings: they fill the width when there is room and scroll sideways when there is not, so no column is cut off.
 - **Audit Trail** (Admin only): every sign-in, change, deletion, export and refused action.
-- **Administration**: user management, backup and restore, and System Settings (State, safeguards authority and its contact details for Part 1 of IAEA reports, default facility, agreements in force — CSA, modified SQP or original SQP — and entry-into-force dates).
+- **Administration**: user management, backup and restore, and System Settings (State, safeguards authority and its contact details for Part 1 of IAEA reports, default facility, agreements in force — CSA, modified SQP or original SQP — and entry-into-force dates, and the data-exchange key).
 
 ---
 
@@ -116,9 +143,10 @@ Choose the MBA, the period (or the inventory date) and the report number. The li
 | **Admin** | Everything: all agreements, users and roles, the Audit Trail, backup/restore, System Settings |
 | **SQP Operator** | Read-write on the SQP pages (1.1–1.9) and SQP deadlines only |
 | **CSA Operator** | The facility operator: read-write on the CSA pages (2.1–2.10) and CSA deadlines only |
-| **AP Operator** | Read-write on the AP pages (3.1–3.12) and AP deadlines only |
+| **AP Operator** | Read-write on the AP pages (3.1–3.14) and AP deadlines only |
+| **Source Licensee** | Read-write on the Radioactive Sources pages (4.1–4.7) only; submits them to the regulatory body |
 | **Inspector** | Read-only on all agreements; exports reports. No Audit Trail. |
-| **State Safeguards Inspector (SSI)** | The regulatory body: the State's ICR, PIR and MBR (R.1–R.3), built from the facilities' records; corrects, adds or leaves out report lines, signs and exports them. Cannot change operator data. If MBAs are assigned to the account, only those MBAs are offered. No SQP, AP, Audit Trail or Administration. |
+| **State Safeguards Inspector (SSI)** | The regulatory body: **Regulatory Review** of every operator's and licensee's submission (complete, return, accept, mark sent to the IAEA, exchange files), and the State's ICR, PIR and MBR (R.1–R.3), built from the facilities' records; corrects, adds or leaves out report lines, signs and exports them. Cannot change operator data. If MBAs are assigned to the account, only those MBAs are offered in R.1–R.3. No Audit Trail or Administration. |
 
 An operator does not see the menus, deadlines or Home information of the other agreements. Changes and deletions need the user's password again. Permissions are enforced in the user interface and again in the database layer. A refused write is recorded in the audit trail. Accounts created by earlier versions with the role Operator become CSA Operators.
 
@@ -127,7 +155,7 @@ An operator does not see the menus, deadlines or Home information of the other a
 - **Tamper evidence**: every record carries a SHA-256 signature, and the audit trail is a SHA-256 hash chain. Any change made outside AIR is flagged in red on the Home dashboard and in the registers.
 - **Passwords** are stored salted and hashed (iterated SHA-256). They must be at least 8 characters long and contain an upper-case letter, a lower-case letter, a digit and a symbol.
 - **Sign-in protection**: a CAPTCHA appears after 3 failed attempts, and the account is locked for 5 minutes after 5.
-- **Offline**: no network connection is needed. All data stays on the local machine.
+- **Offline**: no network connection is needed. All data stays on the local machine; operators and the regulatory body exchange sealed files.
 
 ---
 

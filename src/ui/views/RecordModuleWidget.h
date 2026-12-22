@@ -38,6 +38,7 @@ private slots:
     void exportForm();
     void onSelectionChanged();
     void applyFilter(const QString &text);
+    void submitToRegulator();
 
 private:
     void setupUI();
@@ -58,6 +59,7 @@ private:
     QLabel *lblEditing;
     QLabel *lblCount;
     QPushButton *btnAdd, *btnSave, *btnClear, *btnDelete;
+    QPushButton *btnSubmit = nullptr;
     int editingId = 0;
 };
 

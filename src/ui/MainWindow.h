@@ -51,7 +51,7 @@ private:
     QStackedWidget *stack;
     QWidget *navBox;
     QLabel *lblUser;
-    QPushButton *btnHome, *btnSQP, *btnCSA, *btnAP, *btnAudit, *btnAdmin;
+    QPushButton *btnHome, *btnSQP, *btnCSA, *btnAP, *btnRS, *btnReview, *btnAudit, *btnAdmin;
     QList<QPushButton*> navButtons;
 
     // Pages
@@ -65,7 +65,13 @@ private:
     BackupRestoreWidget *backupWidget;
     QWidget *sqpPages[9];
     QWidget *csaPages[10];
-    QWidget *apPages[13];
+    QWidget *apPages[14];          // [12] Declaration Calendar, [13] Art. 2.b.(ii)
+    QWidget *rsPages[7];           // radioactive sources 4.1-4.7
+    // Submissions to the regulatory body (one page per agreement) and the
+    // regulatory review (State Safeguards Inspector, Admin).
+    QWidget *submissionPages[4];   // SQP, CSA, AP, RS
+    QWidget *reviewPage;
+    QList<QAction*> submissionActions;
     // The regulator's Code 10 reports (State Safeguards Inspector): ICR, PIR, MBR.
     QWidget *regulatorPages[3];
     // CSA menu: the facility's pages and the regulator's reports are shown

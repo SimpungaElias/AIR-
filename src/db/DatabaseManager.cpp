@@ -1,4 +1,5 @@
 #include "DatabaseManager.h"
+#include "../core/Submissions.h"
 #include "../core/Session.h"
 #include <QDateTime>
 #include <QDate>
@@ -81,6 +82,8 @@ void DatabaseManager::initTables() {
     ensureColumn("history", "to_mba", "TEXT");
     ensureColumn("history", "from_mba", "TEXT");
     ensureColumn("history", "report_no", "TEXT");
+    // Lines imported by the regulatory body from an operator's exchange file.
+    ensureColumn("history", "origin", "TEXT");
 
     query.exec("CREATE TABLE IF NOT EXISTS backups ("
                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -472,6 +475,10 @@ bool DatabaseManager::updateRecord(int id, const QVariantMap &payload) {
     r.createdBy = sel.value(1).toString();
     r.createdAt = sel.value(2).toString();
     if (!requireWrite(r.module, payload)) return false;
+    if (Submissions::isLocked(r.module, id)) {
+        logAudit("ACCESS DENIED", r.module, QString("Record #%1 is with the regulatory body for review").arg(id));
+        return false;
+    }
 
     r.updatedBy = Session::instance().username();
     r.updatedAt = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss");
@@ -497,6 +504,10 @@ bool DatabaseManager::deleteRecord(int id) {
     const QString module = sel.value(0).toString();
     const QVariantMap stored = QJsonDocument::fromJson(sel.value(1).toString().toUtf8()).object().toVariantMap();
     if (!requireWrite(module, stored)) return false;
+    if (Submissions::isLocked(module, id)) {
+        logAudit("ACCESS DENIED", module, QString("Record #%1 is with the regulatory body for review").arg(id));
+        return false;
+    }
 
     QSqlQuery q(db);
     q.prepare("DELETE FROM sg_records WHERE id = ?");
@@ -893,7 +904,8 @@ void DatabaseManager::syncDerivedFromIcr() {
            "COALESCE(NULLIF(h.element_code, ''), substr(b.element, 1, 1)), b.batch_number, "
            "COALESCE(NULLIF(h.kmp, ''), b.kmp), COALESCE(NULLIF(h.mba, ''), b.mba), h.report_no, "
            "h.items_count, h.increase_u, h.decrease_u, COALESCE(h.weight_iso, 0) "
-           "FROM history h JOIN batches b ON h.batch_id = b.id ORDER BY h.record_date, h.id");
+           "FROM history h JOIN batches b ON h.batch_id = b.id WHERE COALESCE(h.origin, '') = '' "
+           "ORDER BY h.record_date, h.id");
     while (q.next()) {
         IcrLine l;
         l.id = q.value(0).toInt();

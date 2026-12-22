@@ -7,6 +7,11 @@
 #include "../../core/Session.h"
 #include "../../utils/ReportGenerator.h"
 #include "../../core/IaeaForms.h"
+#include "../../core/Submissions.h"
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QSettings>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -88,6 +93,7 @@ void RecordModuleWidget::setupUI() {
     QLabel *legal = new QLabel(QString("<b>%1</b> &nbsp;·&nbsp; %2")
                                .arg(m_spec.agreement, m_spec.legalRef.toHtmlEscaped()));
     legal->setStyleSheet("color: #003366; font-size: 9pt;");
+    legal->setWordWrap(true);
     mainLayout->addWidget(legal);
 
     if (!m_spec.description.isEmpty()) {
@@ -172,7 +178,7 @@ void RecordModuleWidget::setupUI() {
     txtSearch = new QLineEdit;
     txtSearch->setPlaceholderText("Search register…");
     txtSearch->setClearButtonEnabled(true);
-    txtSearch->setFixedWidth(240);
+    txtSearch->setFixedWidth(180);
     connect(txtSearch, &QLineEdit::textChanged, this, &RecordModuleWidget::applyFilter);
     regBar->addWidget(txtSearch);
 
@@ -183,6 +189,17 @@ void RecordModuleWidget::setupUI() {
     btnDelete = new QPushButton("Delete Selected");
     btnDelete->setStyleSheet(Theme::BTN_DANGER);
     btnDelete->setProperty(Theme::WRITE_PROPERTY, true);
+    // Operators send the lines of the page to the regulatory body for review.
+    if (!m_spec.agreement.isEmpty() && !Session::instance().isSsi()) {
+        btnSubmit = new QPushButton("Submit to Regulator");
+        btnSubmit->setStyleSheet(Theme::BTN_PRIMARY);
+        btnSubmit->setToolTip("Send the lines not yet with the regulatory body (new, returned or changed) for review");
+        btnSubmit->setProperty(Theme::WRITE_PROPERTY, true);
+        btnSubmit->setMinimumHeight(32);
+        btnSubmit->setCursor(Qt::PointingHandCursor);
+        regBar->addWidget(btnSubmit);
+        connect(btnSubmit, &QPushButton::clicked, this, &RecordModuleWidget::submitToRegulator);
+    }
     if (!m_spec.formExport.isEmpty()) {
         QPushButton *btnForm = new QPushButton(m_spec.formExport);
         btnForm->setStyleSheet(Theme::BTN_DARK);
@@ -399,6 +416,11 @@ void RecordModuleWidget::addRecord() {
 
 void RecordModuleWidget::saveChanges() {
     if (editingId <= 0) return;
+    if (Submissions::isLocked(m_spec.key, editingId)) {
+        QMessageBox::warning(this, "Under Review", "This record is with the regulatory body for review and cannot be "
+                             "changed until it is accepted or returned.");
+        return;
+    }
     QVariantMap payload;
     if (!validate(payload)) return;
     if (!DatabaseManager::instance().updateRecord(editingId, payload)) {
@@ -459,6 +481,11 @@ void RecordModuleWidget::deleteSelected() {
         QMessageBox::warning(this, "Select Record", "Please select a record in the register first.");
         return;
     }
+    if (Submissions::isLocked(m_spec.key, editingId)) {
+        QMessageBox::warning(this, "Under Review", "This record is with the regulatory body for review and cannot be "
+                             "deleted until it is accepted or returned.");
+        return;
+    }
     if (QMessageBox::question(this, "Confirm Deletion",
             QString("Delete record #%1 from %2?\nThis action is recorded in the audit trail.")
             .arg(editingId).arg(m_spec.title),
@@ -488,7 +515,7 @@ QStringList RecordModuleWidget::reportColumns() const {
     for (const FieldSpec &f : m_spec.fields)
         if (f.inTable) cols << f.label;
     for (const ComputedColumn &c : m_spec.computed) cols << c.label;
-    cols << "Recorded by" << "Last change" << "Integrity";
+    cols << "Regulatory review" << "Recorded by" << "Last change" << "Integrity";
     return cols;
 }
 
@@ -507,6 +534,8 @@ void RecordModuleWidget::loadData() {
             if (f.inTable) cells.append({displayValue(f, r.payload), false});
         for (const ComputedColumn &c : m_spec.computed)
             cells.append({c.value ? c.value(r.payload) : QString(), c.alert ? c.alert(r.payload) : false});
+        const QString review = Submissions::recordState(m_spec.key, r.id, r.updatedAt.isEmpty() ? r.createdAt : r.updatedAt);
+        cells.append({review, review.startsWith(Submissions::Status::Returned)});
         cells.append({r.createdBy, false});
         cells.append({r.updatedAt.isEmpty() ? r.createdAt : r.updatedAt + " (" + r.updatedBy + ")", false});
         cells.append({r.intact ? "Verified" : "ALTERED", !r.intact});
@@ -651,4 +680,68 @@ void RecordModuleWidget::exportCSV() {
     file.close();
     DatabaseManager::instance().logAudit("EXPORT", m_spec.key, QString("CSV, %1 records").arg(rows.size()));
     QMessageBox::information(this, "Export", "The register was exported successfully.");
+}
+
+void RecordModuleWidget::submitToRegulator() {
+    const QList<int> pending = Submissions::pendingRecords(m_spec.key);
+    if (pending.isEmpty()) {
+        QMessageBox::information(this, "Submit to Regulator",
+            "Every line of this page is already with the regulatory body, or there are no lines.");
+        return;
+    }
+    int withIssues = 0;
+    QStringList examples;
+    for (const SafeguardsRecord &r : records) {
+        if (!pending.contains(r.id)) continue;
+        const QStringList iss = Submissions::completeness(m_spec.key, r.payload);
+        if (iss.isEmpty()) continue;
+        ++withIssues;
+        if (examples.size() < 4) examples << QString("line #%1: %2").arg(r.id).arg(iss.first());
+    }
+    QDialog dlg(this);
+    dlg.setWindowTitle("Submit to Regulator");
+    QFormLayout *f = new QFormLayout(&dlg);
+    QLabel *what = new QLabel(QString("<b>%1 %2</b><br>%3 line(s) to send (new, returned or changed).%4")
+        .arg(m_spec.code, m_spec.title.toHtmlEscaped()).arg(pending.size())
+        .arg(withIssues ? QString("<br><span style='color:#c0392b;'>%1 line(s) lack what the IAEA format needs (%2). "
+                                  "Complete them first, or submit and let the regulatory body complete them.</span>")
+                              .arg(withIssues).arg(examples.join("; ").toHtmlEscaped())
+                        : QString("<br><span style='color:#27ae60;'>Every line is complete.</span>")));
+    what->setWordWrap(true);
+    f->addRow(what);
+    QLineEdit *facility = new QLineEdit(QSettings().value("Org/facility").toString());
+    QCheckBox *usePeriod = new QCheckBox("The lines cover a reporting period");
+    OptionalDate *from = new OptionalDate, *to = new OptionalDate;
+    from->check->setVisible(false); to->check->setVisible(false);
+    from->edit->setEnabled(false); to->edit->setEnabled(false);
+    connect(usePeriod, &QCheckBox::toggled, from->edit, &QDateEdit::setEnabled);
+    connect(usePeriod, &QCheckBox::toggled, to->edit, &QDateEdit::setEnabled);
+    QPlainTextEdit *comment = new QPlainTextEdit;
+    comment->setFixedHeight(60);
+    f->addRow("Facility / licensee:", facility);
+    f->addRow(usePeriod);
+    f->addRow("Period from:", from);
+    f->addRow("Period to:", to);
+    f->addRow("Comment:", comment);
+    QDialogButtonBox *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    bb->button(QDialogButtonBox::Ok)->setText("Submit");
+    f->addRow(bb);
+    connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted) return;
+    if (!ReauthDialog::confirm(this, QString("Submit %1 %2 to the regulatory body").arg(m_spec.code, m_spec.title)))
+        return;
+    const int id = Submissions::submitRecords(m_spec.key, pending, facility->text(), comment->toPlainText(),
+                                              usePeriod->isChecked() ? from->edit->date() : QDate(),
+                                              usePeriod->isChecked() ? to->edit->date() : QDate());
+    if (id < 0) {
+        QMessageBox::critical(this, "Submit to Regulator", "The submission could not be made.");
+        return;
+    }
+    loadData();
+    emit dataChanged();
+    QMessageBox::information(this, "Submit to Regulator",
+        QString("Submission #%1 is with the regulatory body (%2 line(s)). The lines are locked until it is accepted "
+                "or returned.\n\nFollow it, or save the exchange file for a regulatory body on another computer, under "
+                "\"Submissions to the Regulator\" in this menu.").arg(id).arg(pending.size()));
 }
