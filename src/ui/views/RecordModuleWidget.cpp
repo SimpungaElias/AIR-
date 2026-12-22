@@ -293,7 +293,8 @@ QWidget *RecordModuleWidget::createEditor(const FieldSpec &f) {
     }
     case FieldType::Facility:
     case FieldType::MBA:
-    case FieldType::KMP: {
+    case FieldType::KMP:
+    case FieldType::SourceId: {
         QComboBox *c = new QComboBox;
         c->setEditable(true);
         c->setInsertPolicy(QComboBox::NoInsert);
@@ -353,6 +354,11 @@ void RecordModuleWidget::refreshRegisterChoices() {
         if (f.type == FieldType::Facility)  codes = DatabaseManager::instance().registeredFacilities();
         else if (f.type == FieldType::MBA)  codes = DatabaseManager::instance().registeredMBAs();
         else if (f.type == FieldType::KMP)  codes = DatabaseManager::instance().registeredKMPs();
+        else if (f.type == FieldType::SourceId) {
+            for (const SafeguardsRecord &r : DatabaseManager::instance().getRecords("rs_source"))
+                codes << r.payload.value("source_id").toString();
+            codes.removeDuplicates();
+        }
         else continue;
         QComboBox *c = static_cast<QComboBox*>(editors.value(f.key));
         const QString current = c->currentText();
@@ -408,6 +414,10 @@ void RecordModuleWidget::addRecord() {
         QMessageBox::critical(this, "Error", "The record could not be saved.");
         return;
     }
+    if (m_spec.apply) {
+        const QString note = m_spec.apply(payload);
+        if (!note.isEmpty()) QMessageBox::information(this, "Registers Updated", note);
+    }
     clearForm();
     loadData();
     table->scrollToBottom();
@@ -426,6 +436,10 @@ void RecordModuleWidget::saveChanges() {
     if (!DatabaseManager::instance().updateRecord(editingId, payload)) {
         QMessageBox::critical(this, "Error", "The changes could not be saved.");
         return;
+    }
+    if (m_spec.apply) {
+        const QString note = m_spec.apply(payload);
+        if (!note.isEmpty()) QMessageBox::information(this, "Registers Updated", note);
     }
     const int id = editingId;
     loadData();

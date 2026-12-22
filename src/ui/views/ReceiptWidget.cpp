@@ -2,6 +2,9 @@
 #include "../dialogs/ReauthDialog.h"
 #include "../UiHelpers.h"
 #include "../../db/DatabaseManager.h"
+#include "../../core/Movements.h"
+#include "../../core/Submissions.h"
+#include <QSqlQuery>
 #include "../../utils/ReportGenerator.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -227,6 +230,18 @@ void ReceiptWidget::setupInputForm(QVBoxLayout *layout) {
     comboKMP->setToolTip("Key measurement point of the change; it is carried into the PIL (2.4).");
     grid->addWidget(comboKMP, 3, 5);
 
+    // Row 4: what AIR knows about the batch (stock per MBA), updated while typing.
+    lblBatchInfo = new QLabel;
+    lblBatchInfo->setWordWrap(true);
+    lblBatchInfo->setStyleSheet("color: #666666; font-weight: normal;");
+    grid->addWidget(lblBatchInfo, 4, 0, 1, 6);
+    connect(txtBatch, &QLineEdit::textChanged, this, &ReceiptWidget::updateBatchInfo);
+    connect(txtBatch, &QLineEdit::editingFinished, this, &ReceiptWidget::fillFromKnownBatch);
+    connect(comboCode, &QComboBox::currentTextChanged, this, &ReceiptWidget::updateBatchInfo);
+    connect(spinWeightU, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &ReceiptWidget::updateBatchInfo);
+    connect(spinWeightU235, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &ReceiptWidget::updateBatchInfo);
+    connect(comboElement, &QComboBox::currentTextChanged, this, &ReceiptWidget::updateBatchInfo);
+
     layout->addWidget(grp);
 
     // Action row: Add Record | Save Changes | Clear Form | Export PDF | Delete Selected
@@ -251,12 +266,12 @@ void ReceiptWidget::setupTable(QVBoxLayout *layout) {
     layout->addWidget(tableTitle);
 
     table = new QTableWidget;
-    table->setColumnCount(12);
+    table->setColumnCount(13);
 
     QStringList headers;
     headers << "Line" << "Date" << "Batch Identity" << "KMP" << "Items" << "IC Code"
             << "Elem\nCode (U)" << "Iso\nCode (U)" << "Elem\nWt (g)" << "Iso\nWt (g)"
-            << "Elem\nCode (P)" << "Elem\nWt (g)";
+            << "Elem\nCode (P)" << "Elem\nWt (g)" << "Regulatory\nreview";
 
     table->setHorizontalHeaderLabels(headers);
     UiHelpers::fitColumns(table);
@@ -329,16 +344,64 @@ void ReceiptWidget::reportPropagation(const QMap<QString, QVariant> &data, const
             .arg(code, data["batch_number"].toString(), verb.toLower(), updated.join("\n  • ")));
 }
 
+bool ReceiptWidget::confirmChecks(const QMap<QString, QVariant> &data, int excludeId) {
+    const Movements::Result r = Movements::checkIcd(data, excludeId);
+    if (!r.errors.isEmpty()) {
+        QMessageBox::warning(this, "Inventory Change Not Possible",
+                             "This line cannot be recorded:\n\n• " + r.errors.join("\n• "));
+        return false;
+    }
+    if (!r.warnings.isEmpty()
+        && QMessageBox::question(this, "Please Check",
+                                 "Before recording, please check:\n\n• " + r.warnings.join("\n• ")
+                                     + "\n\nRecord the line anyway?",
+                                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return false;
+    return true;
+}
+
+void ReceiptWidget::showRefusal(const QString &fallback) {
+    const QString why = DatabaseManager::instance().lastError();
+    if (why.isEmpty()) QMessageBox::critical(this, "Error", fallback);
+    else QMessageBox::warning(this, "Not Recorded", why);
+}
+
+void ReceiptWidget::offerMatchingReceipt(const QMap<QString, QVariant> &shipment) {
+    // A shipment to another MBA of the facility is received there: offer the RD.
+    if (shipment.value("change_code").toString() != "SD") return;
+    const QString to = shipment.value("to_mba").toString().trimmed();
+    if (DatabaseManager::isExternalMba(to) || !DatabaseManager::instance().registeredMBAs().contains(to)) return;
+    const QString own = DatabaseManager::instance().resolveIcdMba(shipment);
+    if (own.isEmpty() || own == to) return;
+    if (QMessageBox::question(this, "Matching Receipt",
+            QString("MBA %1 is registered in AIR. Record the receipt of batch %2 at %1 (RD, %3 g, %4) as well, "
+                    "so that both MBAs balance?").arg(to, shipment.value("batch_number").toString())
+                .arg(shipment.value("weight_u").toDouble(), 0, 'f', 2).arg(shipment.value("date").toString()),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) != QMessageBox::Yes)
+        return;
+    QMap<QString, QVariant> rd = shipment;
+    rd["change_code"] = "RD";
+    rd["mba"] = to;
+    rd["from_mba"] = own;
+    rd["to_mba"] = to;
+    rd["manufacturer"] = own;
+    const QStringList kmps = DatabaseManager::instance().registeredKMPs();
+    if (!kmps.contains(rd.value("kmp").toString()) && !kmps.isEmpty()) rd["kmp"] = kmps.first();
+    if (!DatabaseManager::instance().registerInventoryChange(rd)) showRefusal("The matching receipt could not be recorded.");
+}
+
 void ReceiptWidget::saveReceipt() {
     QMap<QString, QVariant> data;
     if (!collectForm(data)) return;
+    if (!confirmChecks(data, 0)) return;
     if (DatabaseManager::instance().registerInventoryChange(data)) {
         reportPropagation(data, "Recorded");
+        offerMatchingReceipt(data);
         clearForm();
         refreshTable();
         emit dataChanged();
     } else {
-        QMessageBox::critical(this, "Error", "Failed to record the inventory change.");
+        showRefusal("Failed to record the inventory change.");
     }
 }
 
@@ -347,17 +410,56 @@ void ReceiptWidget::saveChanges() {
         QMessageBox::warning(this, "Select Record", "Select a line in the table to change it.");
         return;
     }
+    const Submissions::Submission sub = Submissions::csaSubmissionOf("ICD", editingId);
+    if (sub.id > 0 && sub.inReview()) {
+        QMessageBox::warning(this, "Under Review", QString("This line is in submission #%1, which the regulatory body "
+                             "is reviewing. It can be changed when the submission is accepted or returned.").arg(sub.id));
+        return;
+    }
     QMap<QString, QVariant> data;
     if (!collectForm(data)) return;
+    if (!confirmChecks(data, editingId)) return;
+    if (sub.id > 0 && (sub.status == Submissions::Status::Accepted || sub.status == Submissions::Status::Sent)
+        && QMessageBox::question(this, "Correction of a Reported Line",
+               QString("This line is in submission #%1 (%2%3). The change is kept as a correction: it goes to the "
+                       "regulatory body with your next submission of the ICD, PIL and MBR, marked as correcting "
+                       "that submission.\n\nSave the correction?").arg(sub.id).arg(sub.status,
+                       sub.iaeaRef.isEmpty() ? QString() : ", IAEA ref. " + sub.iaeaRef),
+               QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
     if (!ReauthDialog::confirm(this, "Change inventory change (ICD) record"))
         return;
+    // A domestic shipment with its receipt at another MBA: the receipt follows.
+    const int receiptId = Movements::matchingReceipt(editingId);
     if (DatabaseManager::instance().updateInventoryChange(editingId, data)) {
+        if (receiptId > 0 && data.value("change_code").toString() == "SD") {
+            const QVariantMap old = DatabaseManager::instance().getInventoryChange(receiptId);
+            const QString to = data.value("to_mba").toString().trimmed();
+            const bool differs = qAbs(old.value("increase_u").toDouble() - data.value("weight_u").toDouble()) > 0.0005
+                || qAbs(old.value("weight_iso").toDouble() - data.value("weight_u235").toDouble()) > 0.0005
+                || old.value("record_date").toString() != data.value("date").toString()
+                || old.value("batch_number").toString() != data.value("batch_number").toString()
+                || old.value("mba").toString() != to;
+            if (differs && QMessageBox::question(this, "Matching Receipt",
+                    QString("The receipt of this shipment is recorded at MBA %1 (RD, %2 g). Correct it the same way?")
+                        .arg(old.value("mba").toString()).arg(old.value("increase_u").toDouble(), 0, 'f', 2),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) == QMessageBox::Yes) {
+                QMap<QString, QVariant> rd = data;
+                rd["change_code"] = "RD";
+                rd["mba"] = to;
+                rd["from_mba"] = DatabaseManager::instance().resolveIcdMba(data);
+                rd["to_mba"] = to;
+                rd["kmp"] = old.value("kmp");
+                if (!DatabaseManager::instance().updateInventoryChange(receiptId, rd))
+                    showRefusal("The matching receipt could not be corrected.");
+            }
+        }
         reportPropagation(data, "Saved");
         clearForm();
         refreshTable();
         emit dataChanged();
     } else {
-        QMessageBox::critical(this, "Error", "Failed to save the changes.");
+        showRefusal("Failed to save the changes.");
     }
 }
 
@@ -425,6 +527,13 @@ void ReceiptWidget::deleteSelected() {
     }
 
     int id = table->item(row, 0)->data(Qt::UserRole).toInt();
+    {
+        const Movements::Result r = Movements::checkIcdDeletion(id);
+        if (!r.ok()) {
+            QMessageBox::warning(this, "Deletion Not Possible", r.errors.join("\n"));
+            return;
+        }
+    }
 
     if (QMessageBox::question(this, "Confirm",
             "Delete this inventory change?\nThe General Ledger, PIL, MBR and NLI lines generated from it "
@@ -437,7 +546,7 @@ void ReceiptWidget::deleteSelected() {
             refreshTable();
             emit dataChanged();
         } else {
-            QMessageBox::critical(this, "Error", "Failed to delete the inventory change.");
+            showRefusal("Failed to delete the inventory change.");
         }
     }
 }
@@ -482,6 +591,17 @@ void ReceiptWidget::refreshTable() {
         table->setItem(r, 9, new QTableWidgetItem(pu ? QString() : QString::number(wIso, 'f', 3)));
         table->setItem(r, 10, new QTableWidgetItem(pu ? QStringLiteral("P") : QString()));
         table->setItem(r, 11, new QTableWidgetItem(pu ? QString::number(wElem, 'f', 2) : QString()));
+        {
+            const Submissions::Submission s = Submissions::csaSubmissionOf("ICD", id);
+            QString state = s.id > 0 ? s.status : QStringLiteral("Not submitted");
+            const QString changed = query.value("changed_at").toString();
+            if (s.id > 0 && !changed.isEmpty() && changed > s.submittedAt) state += QStringLiteral(" — changed since");
+            auto *it = new QTableWidgetItem(state);
+            if (s.id > 0 && s.inReview()) it->setForeground(QColor("#e67e22"));
+            else if (state.endsWith("changed since") || s.status == Submissions::Status::Returned) it->setForeground(QColor("#c0392b"));
+            else if (s.id > 0) it->setForeground(QColor("#27ae60"));
+            table->setItem(r, 12, it);
+        }
     }
     if (reselect >= 0) table->selectRow(reselect);
     else if (editingId > 0) { editingId = 0; UiHelpers::setEditing(buttons, 0); }
@@ -526,4 +646,41 @@ void ReceiptWidget::refreshMBAList() {
     comboKMP->addItems(kmps);
     if (!kmp.isEmpty()) setComboText(comboKMP, kmp);
     comboKMP->blockSignals(false);
+}
+
+// Shows the stock of the batch per MBA, and what this line would leave.
+void ReceiptWidget::updateBatchInfo() {
+    const QString batch = txtBatch->text().trimmed();
+    if (batch.isEmpty()) { lblBatchInfo->clear(); return; }
+    const QMap<QString, Movements::Stock> stock = Movements::batchStock(batch);
+    QStringList held;
+    for (auto it = stock.cbegin(); it != stock.cend(); ++it)
+        if (it.value().element > 0.0005)
+            held << QString("%1 %2 g (fissile %3 g)").arg(it.key().isEmpty() ? QString("—") : it.key())
+                        .arg(it.value().element, 0, 'f', 2).arg(it.value().fissile, 0, 'f', 3);
+    QString text;
+    if (stock.isEmpty()) text = QString("Batch %1 is new.").arg(batch.toHtmlEscaped());
+    else if (held.isEmpty()) text = QString("Batch %1 is no longer in stock.").arg(batch.toHtmlEscaped());
+    else text = QString("Batch %1 in stock: %2.").arg(batch.toHtmlEscaped(), held.join("; "));
+    const QString code = comboCode->currentText().left(2);
+    const double enr = Movements::enrichment(spinWeightU->value(), spinWeightU235->value());
+    if (enr > 0 && comboElement->currentText().left(1) != "P" && comboElement->currentText().left(1) != "T")
+        text += QString(" Enrichment of this line: %1% U-235.").arg(enr, 0, 'f', 3);
+    if (DatabaseManager::isDecreaseCode(code) && editingId == 0 && held.isEmpty())
+        text = "<span style='color:#c0392b;'>" + text + " A " + code + " needs stock of the batch.</span>";
+    lblBatchInfo->setText(text);
+}
+
+// A known batch: take its element, form and KMP so the line matches the batch.
+void ReceiptWidget::fillFromKnownBatch() {
+    if (editingId > 0) return;
+    QSqlQuery q(QSqlDatabase::database());
+    q.prepare("SELECT element, physical_form, kmp FROM batches WHERE batch_number = ?");
+    q.addBindValue(txtBatch->text().trimmed());
+    if (!q.exec() || !q.next()) return;
+    const QString element = q.value(0).toString().left(1).toUpper();
+    if (!element.isEmpty()) selectByCode(comboElement, element);
+    if (txtForm->text().trimmed().isEmpty()) txtForm->setText(q.value(1).toString());
+    if (!q.value(2).toString().isEmpty()) setComboText(comboKMP, q.value(2).toString());
+    updateBatchInfo();
 }

@@ -213,10 +213,18 @@ void loadCsaIntoTables(const Submission &s) {
             const QString code = str(p, "code").left(2).toUpper();
             const bool decrease = DatabaseManager::isDecreaseCode(code);
             const double w = p.value("weight").toDouble();
+            // The operator's line id: a correction replaces the copy imported before.
+            const QString ref = it.recordId > 0 ? QString("%1:%2").arg(s.installation).arg(it.recordId) : QString();
+            if (!ref.isEmpty()) {
+                QSqlQuery old(d);
+                old.prepare("DELETE FROM history WHERE origin = ? AND source_ref = ?");
+                old.addBindValue(tag); old.addBindValue(ref);
+                old.exec();
+            }
             QSqlQuery h(d);
             h.prepare("INSERT INTO history (batch_id, change_type, element_code, items_count, increase_u, decrease_u, "
-                      "weight_iso, record_date, description, mba, kmp, to_mba, from_mba, report_no, recorded_by, origin) "
-                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                      "weight_iso, record_date, description, mba, kmp, to_mba, from_mba, report_no, recorded_by, origin, "
+                      "source_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
             h.addBindValue(batchId); h.addBindValue(code); h.addBindValue(str(p, "element").left(1).toUpper());
             h.addBindValue(p.value("items").toInt());
             h.addBindValue(decrease ? 0.0 : w); h.addBindValue(decrease ? w : 0.0);
@@ -224,7 +232,7 @@ void loadCsaIntoTables(const Submission &s) {
             h.addBindValue(decrease ? "To " + str(p, "to_mba") : "From " + str(p, "from_mba"));
             h.addBindValue(mba); h.addBindValue(str(p, "kmp")); h.addBindValue(str(p, "to_mba"));
             h.addBindValue(str(p, "from_mba")); h.addBindValue(str(p, "report_no"));
-            h.addBindValue(s.submittedBy); h.addBindValue(tag);
+            h.addBindValue(s.submittedBy); h.addBindValue(tag); h.addBindValue(ref);
             if (!h.exec()) qWarning() << "Import ICD line:" << h.lastError().text();
         } else if (it.kind == "PIL") {
             QSqlQuery l(d);
@@ -296,7 +304,7 @@ QList<QPair<QString, QString>> columns(const QString &module) {
                 {"batch", "Batch"}, {"items", "Items"}, {"desc", "Description"}, {"element", "Element"},
                 {"weight", "Weight"}, {"unit", "Unit"}, {"fissile", "Fissile weight"}, {"from_mba", "From"},
                 {"to_mba", "To"}, {"period_from", "Period from"}, {"period_to", "Period to"},
-                {"report_no", "Report no."}};
+                {"report_no", "Report no."}, {"correction", "Correction"}};
     QList<QPair<QString, QString>> out;
     for (const FieldSpec &f : ModuleCatalog::spec(module).fields) out.append({f.key, f.label});
     return out;
@@ -375,6 +383,25 @@ bool isLocked(const QString &module, int recordId) {
     return false;
 }
 
+Submission csaSubmissionOf(const QString &kind, int recordId) {
+    ensureTable();
+    QSqlQuery q(db());
+    q.prepare("SELECT * FROM submissions WHERE module = ? AND origin = 'local' ORDER BY id DESC");
+    q.addBindValue(CsaAccountancy);
+    q.exec();
+    while (q.next()) {
+        const Submission s = fromQuery(q);
+        for (const Item &i : s.items)
+            if (i.recordId == recordId && i.kind == kind) return s;
+    }
+    return Submission();
+}
+
+bool csaLineLocked(const QString &kind, int recordId) {
+    const Submission s = csaSubmissionOf(kind, recordId);
+    return s.id > 0 && s.inReview();
+}
+
 QList<int> pendingRecords(const QString &module) {
     QList<int> out;
     for (const SafeguardsRecord &r : DatabaseManager::instance().getRecords(module)) {
@@ -438,14 +465,25 @@ int submitCsaAccountancy(const QString &mba, const QDate &from, const QDate &to,
     q.prepare("SELECT h.id, h.record_date, h.change_type, h.items_count, h.increase_u, h.decrease_u, "
               "COALESCE(h.weight_iso, 0) AS iso, COALESCE(NULLIF(h.mba, ''), b.mba) AS mba, "
               "COALESCE(NULLIF(h.kmp, ''), b.kmp) AS kmp, h.to_mba, h.from_mba, h.report_no, b.batch_number, "
-              "COALESCE(NULLIF(h.element_code, ''), b.element) AS element, b.physical_form "
-              "FROM history h JOIN batches b ON b.id = h.batch_id "
-              "WHERE h.record_date BETWEEN ? AND ? AND COALESCE(h.origin, '') = '' ORDER BY h.record_date, h.id");
-    q.addBindValue(f); q.addBindValue(t);
+              "COALESCE(NULLIF(h.element_code, ''), b.element) AS element, b.physical_form, "
+              "h.changed_at FROM history h JOIN batches b ON b.id = h.batch_id "
+              "WHERE COALESCE(h.origin, '') = '' ORDER BY h.record_date, h.id");
     q.exec();
     while (q.next()) {
         if (!mbaMatches(q.value("mba").toString(), mba)) continue;
+        // A line accepted or sent to the IAEA before and changed since goes to the
+        // regulatory body again as a correction, whatever its date.
+        QString correction;
+        const Submission prior = csaSubmissionOf("ICD", q.value("id").toInt());
+        if ((prior.status == Status::Accepted || prior.status == Status::Sent)
+            && q.value("changed_at").toString() > prior.submittedAt) {
+            correction = QString("Corrects the line in submission #%1 (%2%3)").arg(prior.id).arg(prior.status,
+                         prior.iaeaRef.isEmpty() ? QString() : ", IAEA ref. " + prior.iaeaRef);
+        }
+        const QString date = q.value("record_date").toString();
+        if (correction.isEmpty() && (date < f || date > t)) continue;
         QVariantMap p;
+        if (!correction.isEmpty()) p["correction"] = correction;
         p["date"] = q.value("record_date"); p["code"] = q.value("change_type");
         p["mba"] = DatabaseManager::isExternalMba(q.value("mba").toString()) ? mba : q.value("mba").toString();
         p["kmp"] = q.value("kmp"); p["batch"] = q.value("batch_number"); p["items"] = q.value("items_count");
