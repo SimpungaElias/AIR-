@@ -1,6 +1,7 @@
 #include "ModuleSpec.h"
 #include "../db/DatabaseManager.h"
 #include "../core/RadioSources.h"
+#include "../core/Submissions.h"
 #include <QDate>
 #include <QMap>
 #include <QRegularExpression>
@@ -193,13 +194,14 @@ QStringList rsPractices() {
 }
 
 QStringList rsSourceStatus() {
-    return {"In use", "In storage", "Disused", "Returned to supplier", "Transferred", "Disposed", "Lost or stolen"};
+    return {"In use", "In storage", "Disused", "Returned to supplier", "Exported", "Transferred", "Disposed",
+            "Lost or stolen"};
 }
 
 QStringList rsMovementTypes() {
     return {"Receipt from a supplier in the State", "Import", "Transfer to another licensee", "Export",
             "Return to the supplier abroad", "Move between sites of the licensee", "Declared disused",
-            "Sent to disposal / central storage"};
+            "Sent to central storage", "Disposal"};
 }
 
 // Activity in Bq on the reference date (or on the record date).
@@ -231,16 +233,72 @@ QString rsImportExportCompliance(const QVariantMap &p) {
     return QStringLiteral("OK");
 }
 
+// A source no longer held in the State (or by anyone).
+bool rsGone(const QString &status) {
+    return status == "Transferred" || status == "Disposed" || status == "Returned to supplier"
+           || status == "Exported" || status == "Lost or stolen";
+}
+
 // Sources the register (4.2) shows as held by a licensee.
 int rsHeldBy(const QString &licensee) {
     int n = 0;
     for (const SafeguardsRecord &r : DatabaseManager::instance().getRecords("rs_source")) {
         if (str(r.payload, "licensee").compare(licensee, Qt::CaseInsensitive) != 0) continue;
         const QString st = str(r.payload, "status");
-        if (st == "Transferred" || st == "Disposed" || st == "Returned to supplier") continue;
+        if (rsGone(st) && st != "Lost or stolen") continue;
         ++n;
     }
     return n;
+}
+
+// The register entry (4.2) of a source serial; id 0 when it is not registered.
+SafeguardsRecord rsFindSource(const QString &serial) {
+    const QString s = serial.trimmed();
+    if (!s.isEmpty())
+        for (const SafeguardsRecord &r : DatabaseManager::instance().getRecords("rs_source"))
+            if (str(r.payload, "source_id").compare(s, Qt::CaseInsensitive) == 0) return r;
+    return SafeguardsRecord();
+}
+
+QString rsNuclideKey(const QString &n) { return n.trimmed().toUpper().remove('-').remove(' '); }
+
+bool rsIncoming(const QString &type) { return type.startsWith("Import") || type.startsWith("Receipt"); }
+bool rsCrossBorder(const QString &type) {
+    return type.startsWith("Import") || type.startsWith("Export") || type.startsWith("Return");
+}
+
+// The import / export record (4.4) that covers a cross-border movement (4.3):
+// same direction, other State and radionuclide, shipment within 14 days.
+// Returns its compliance ("OK ..." or the problem), or an empty string.
+QString rsNotificationFor(const QVariantMap &p) {
+    const QString direction = str(p, "type").startsWith("Import") ? "Import" : "Export";
+    const QDate date = dateOf(p, "date");
+    for (const SafeguardsRecord &r : DatabaseManager::instance().getRecords("rs_import_export")) {
+        const QVariantMap &n = r.payload;
+        if (str(n, "direction") != direction || str(n, "status") == "Cancelled") continue;
+        if (!str(p, "country").isEmpty() && !str(n, "country").isEmpty()
+            && str(p, "country").left(2) != str(n, "country").left(2)) continue;
+        if (rsNuclideKey(str(n, "nuclide")) != rsNuclideKey(str(p, "nuclide"))) continue;
+        const QDate ship = dateOf(n, "shipment");
+        if (date.isValid() && ship.isValid() && qAbs(ship.daysTo(date)) > 14) continue;
+        return rsImportExportCompliance(n);
+    }
+    return QString();
+}
+
+// What a cross-border movement of a category 1 or 2 source still lacks; empty when covered.
+QString rsCrossBorderProblem(const QVariantMap &p) {
+    if (!rsCrossBorder(str(p, "type"))) return QString();
+    const int c = rsCategory(p, false);
+    if (c != 1 && c != 2) return QString();
+    const QString link = rsNotificationFor(p);
+    if (link.isEmpty())
+        return QString("Category %1 source: no %2 record in 4.4 for this shipment (same State and radionuclide, "
+                       "shipment within 14 days). Record the notification%3 there.")
+            .arg(c).arg(str(p, "type").startsWith("Import") ? "import" : "export",
+                        c == 1 ? " and the importing State's consent" : "");
+    if (!link.startsWith("OK")) return QString("Category %1 source, 4.4: %2.").arg(c).arg(link);
+    return QString();
 }
 
 } // namespace
@@ -1638,11 +1696,14 @@ ModuleSpec spec(const QString &key) {
         s.fields = {
             F("date", "Date", FieldType::Date, true),
             F("type", "Movement", FieldType::Choice, true, true, rsMovementTypes()),
-            F("source_id", "Source serial / ID", FieldType::Text, true),
-            F("nuclide", "Radionuclide", FieldType::EditableChoice, true, true, RadioSources::nuclideNames()),
+            T(F("source_id", "Source serial / ID", FieldType::SourceId, true),
+              "Choose a source of the register (4.2): AIR fills the radionuclide, the activity on the date and "
+              "the holder, and updates the register when the movement is saved. A new source received or "
+              "imported is added to the register."),
+            F("nuclide", "Radionuclide", FieldType::EditableChoice, false, true, RadioSources::nuclideNames()),
             F("activity", "Activity on the date", FieldType::Decimal, true, true, {}, QString(), 4),
             F("unit", "Unit", FieldType::Choice, true, true, RadioSources::activityUnits()),
-            F("from", "From (licensee / site)", FieldType::Text, true),
+            F("from", "From (licensee / site)", FieldType::Text),
             F("to", "To (licensee / site)", FieldType::Text, true),
             F("country", "Country (import / export)", FieldType::Country),
             F("authorization", "Authorization / consent reference", FieldType::Text),
@@ -1654,25 +1715,104 @@ ModuleSpec spec(const QString &key) {
              [](const QVariantMap &p) { const int c = rsCategory(p, false); return c == 1 || c == 2; }},
             {"Requirement", [](const QVariantMap &p) {
                  const QString t = str(p, "type");
-                 if (!t.startsWith("Import") && !t.startsWith("Export") && !t.startsWith("Return"))
-                     return QString("Licensee records; regulatory body informed");
-                 return RadioSources::importExportRequirement(rsCategory(p, false)); },
-             [](const QVariantMap &p) {
-                 const QString t = str(p, "type");
+                 if (!rsCrossBorder(t)) return QString("Licensee records; regulatory body informed");
+                 const QString problem = rsCrossBorderProblem(p);
+                 if (!problem.isEmpty()) return problem;
                  const int c = rsCategory(p, false);
-                 return (t.startsWith("Import") || t.startsWith("Export") || t.startsWith("Return"))
-                        && (c == 1 || c == 2) && str(p, "authorization").isEmpty(); }},
+                 return (c == 1 || c == 2) ? QString("Covered by 4.4") : RadioSources::importExportRequirement(c); },
+             [](const QVariantMap &p) { return !rsCrossBorderProblem(p).isEmpty(); }},
+        };
+        // Fills what the register knows about the source.
+        s.complete = [](QVariantMap &p) {
+            const SafeguardsRecord src = rsFindSource(str(p, "source_id"));
+            if (src.id <= 0) return;
+            const QVariantMap &r = src.payload;
+            if (str(p, "nuclide").isEmpty()) p["nuclide"] = str(r, "nuclide");
+            if (num(p, "activity") <= 0) {
+                const QString unit = str(r, "unit");
+                const double bq = RadioSources::decayed(rsActivity(r), str(r, "nuclide"), dateOf(r, "ref_date"),
+                                                        dateOf(p, "date").isValid() ? dateOf(p, "date") : QDate::currentDate());
+                const double perUnit = RadioSources::toBq(1.0, unit);
+                if (bq > 0 && perUnit > 0) { p["activity"] = bq / perUnit; p["unit"] = unit; }
+            }
+            if (str(p, "from").isEmpty() && !rsIncoming(str(p, "type"))) p["from"] = str(r, "licensee");
         };
         s.check = [](const QVariantMap &p) {
             QStringList w;
             const QString t = str(p, "type");
-            const bool cross = t.startsWith("Import") || t.startsWith("Export") || t.startsWith("Return");
-            if (cross && str(p, "country").isEmpty()) w << "An import or export needs the other country.";
-            const int c = rsCategory(p, false);
-            if (cross && (c == 1 || c == 2))
-                w << QString("Category %1 source: record the notification%2 in 4.4 and its reference here.")
-                         .arg(c).arg(c == 1 ? " and the importing State's consent" : "");
+            const QString serial = str(p, "source_id");
+            const SafeguardsRecord src = rsFindSource(serial);
+            const QString status = src.id > 0 ? str(src.payload, "status") : QString();
+            if (src.id <= 0 && !rsIncoming(t))
+                w << QString("Source %1 is not in the Sealed Source Register (4.2): check the serial, or add the "
+                             "source there first.").arg(serial);
+            if (src.id > 0 && !rsIncoming(t) && rsGone(status))
+                w << QString("Source %1 is recorded as \"%2\" in 4.2.").arg(serial, status);
+            if (src.id > 0 && rsIncoming(t) && !rsGone(status))
+                w << QString("Source %1 is already in the register, held by %2 (%3).")
+                         .arg(serial, str(src.payload, "licensee"), status);
+            if (src.id > 0 && !str(p, "nuclide").isEmpty()
+                && rsNuclideKey(str(p, "nuclide")) != rsNuclideKey(str(src.payload, "nuclide")))
+                w << QString("The register has %1 for source %2, this movement %3.")
+                         .arg(str(src.payload, "nuclide"), serial, str(p, "nuclide"));
+            if (src.id > 0 && !rsIncoming(t) && !str(p, "from").isEmpty() && !str(src.payload, "licensee").isEmpty()
+                && !str(p, "from").contains(str(src.payload, "licensee"), Qt::CaseInsensitive)
+                && !str(src.payload, "licensee").contains(str(p, "from"), Qt::CaseInsensitive))
+                w << QString("The register shows source %1 held by %2, not %3.")
+                         .arg(serial, str(src.payload, "licensee"), str(p, "from"));
+            if (str(p, "nuclide").isEmpty()) w << "The radionuclide is missing.";
+            if (num(p, "activity") <= 0) w << "The activity on the date is missing.";
+            if (rsCrossBorder(t) && str(p, "country").isEmpty()) w << "An import or export needs the other country.";
+            const QString problem = rsCrossBorderProblem(p);
+            if (!problem.isEmpty()) w << problem;
             return w;
+        };
+        // Carries the movement into the source register (4.2).
+        s.apply = [](const QVariantMap &p) -> QString {
+            const QString t = str(p, "type");
+            const QString serial = str(p, "source_id");
+            const QString date = str(p, "date");
+            const SafeguardsRecord src = rsFindSource(serial);
+            auto &db = DatabaseManager::instance();
+            if (src.id <= 0) {
+                if (!rsIncoming(t)) return QString();
+                QVariantMap n{{"source_id", serial}, {"nuclide", str(p, "nuclide")}, {"activity", num(p, "activity")},
+                              {"unit", str(p, "unit")}, {"ref_date", date}, {"licensee", str(p, "to")},
+                              {"location", str(p, "to")}, {"received", date}, {"status", "In use"},
+                              {"notes", QString("Added from the movement of %1 (4.3).").arg(date)}};
+                if (db.addRecord("rs_source", n) < 0)
+                    return QString("Source %1 could not be added to the Sealed Source Register (4.2).").arg(serial);
+                return QString("Source %1 was added to the Sealed Source Register (4.2), held by %2. "
+                               "Complete its practice, device and site there.").arg(serial, str(p, "to"));
+            }
+            QVariantMap r = src.payload;
+            const QVariantMap before = r;
+            if (rsIncoming(t)) {
+                r["licensee"] = str(p, "to"); r["location"] = str(p, "to"); r["received"] = date; r["status"] = "In use";
+            } else if (t.startsWith("Transfer")) {
+                r["licensee"] = str(p, "to"); r["location"] = str(p, "to"); r["received"] = date;
+            } else if (t.startsWith("Export")) {
+                r["status"] = "Exported";
+            } else if (t.startsWith("Return")) {
+                r["status"] = "Returned to supplier";
+            } else if (t.startsWith("Move")) {
+                r["location"] = str(p, "to");
+            } else if (t.startsWith("Declared disused")) {
+                r["status"] = "Disused";
+            } else if (t.startsWith("Sent to central storage")) {
+                r["licensee"] = str(p, "to"); r["location"] = str(p, "to"); r["status"] = "In storage";
+            } else if (t.startsWith("Disposal")) {
+                r["status"] = "Disposed";
+            }
+            if (r == before) return QString();
+            if (Submissions::isLocked("rs_source", src.id))
+                return QString("Source %1 is with the regulatory body for review in 4.2, so the register was not "
+                               "updated. Change it there when the review is finished: %2.")
+                    .arg(serial, t.toLower());
+            if (!db.updateRecord(src.id, r))
+                return QString("The Sealed Source Register (4.2) could not be updated for source %1.").arg(serial);
+            return QString("Sealed Source Register (4.2) updated: source %1 is now %2, held by %3 at %4.")
+                .arg(serial, str(r, "status").toLower(), str(r, "licensee"), str(r, "location"));
         };
     }
     else if (key == "rs_import_export") {

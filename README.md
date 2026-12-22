@@ -55,6 +55,19 @@ AIR is organised around the three safeguards instruments a State may have in for
 
 Lines generated this way are shaded grey and can only be changed through the ICD, so the reports never disagree with it. What the ICD does not contain is entered as usual: opening balances, physical inventories (PB, PE), adjustments, item positions, material codes and burnup.
 
+**Checks on every movement.** AIR checks each ICD line before it is recorded, and the database applies the same rules:
+
+| Refused (the line could not be reported) | Warned (the operator corrects it or records it anyway) |
+|---|---|
+| Shipping, losing or exempting more of a batch than the MBA holds on that date, or a batch never received | Element and enrichment that do not match (E must be above 0.711% U-235, D below it; N at 0.711%) |
+| A change that would leave a later shipment of the batch without stock (also when a receipt is reduced or deleted) | Enriched uranium without its U-235 weight; a batch recorded before with another element |
+| A date in the future | RF/SF with a partner MBA of the State (use RD/SD), RD/SD with an external partner (use RF/SF) |
+| The same MBA as shipper and receiver | RF/SF above one effective kilogram without an international transfer notification (2.8) within a month |
+
+While typing, the form shows the batch's stock in each MBA and the enrichment of the line. A known batch fills in its element, form and KMP. Stock is kept per batch **and** MBA: after a domestic shipment (SD) to another registered MBA of the facility, AIR offers to record the matching receipt (RD) there, and corrects it with the shipment. The PIL then lists the batch in both MBAs.
+
+**Lines with the regulator.** ICD lines, PIL items and MBR entries are locked while their submission is reviewed. A line already sent to the IAEA cannot be deleted; a change to it is a **correction**, which goes to the regulatory body with the next submission (whatever its date) marked with the submission and IAEA reference it corrects. On the regulator's computer the corrected line replaces the copy imported before. The ICD table shows the review state of every line.
+
 The CSA screens (ICD, PIL, MBR, NLI, GL) all have the same actions: **Add Record**, **Save Changes** (select a row first: it loads into the form), **Clear Form**, **Export PDF** and **Delete Selected**.
 
 **Facility and regulator.** The facility operator keeps the *documents* — the Inventory Change Document (ICD) and the Physical Inventory Listing (PIL). The State's regulatory body sends the *reports* to the IAEA — the Inventory Change Report (ICR), the Physical Inventory Report (PIR) and the Material Balance Report (MBR). In AIR the regulator's reports are part of the CSA menu and are seen by the State Safeguards Inspector and the Admin:
@@ -110,7 +123,7 @@ Radioactive sources are not nuclear material under the safeguards agreements; th
 |---|---|
 | 4.1 Licences and Authorizations | Licensee, licence number, practice, highest category authorized, sites, radiation protection officer, validity; licences expiring within 60 days are flagged |
 | 4.2 Sealed Source Register | One line per source: serial, radionuclide, activity and reference date, device, practice, licensee, location, status. AIR decays the activity to today, works out A/D with the radionuclide's D-value (IAEA EPR-D-VALUES 2006), the IAEA category 1–5 (RS-G-1.9) and the security level A/B/C (NSS 11) |
-| 4.3 Source Movements | Receipts, transfers, imports, exports, returns to the supplier, moves between sites, disused sources and disposal; Category 1–2 imports and exports need an authorization reference |
+| 4.3 Source Movements | Receipts, transfers, imports, exports, returns to the supplier, moves between sites, disused sources, central storage and disposal. Pick the source from the register: AIR fills the radionuclide, the activity decayed to the date and the holder, and **updates the register** when the movement is saved (new holder and site, or exported, returned, disused, in storage, disposed). A source received or imported that is not yet registered is added. AIR warns about a source not in the register or already gone, another radionuclide or holder than registered, and a Category 1–2 import or export without its 4.4 record (same State and radionuclide, shipment within 14 days) or whose 4.4 record lacks the consent or the 7-day notice |
 | 4.4 Import and Export Notifications | Code of Conduct Guidance: Category 1 — consent of the importing State and notification at least 7 days before shipment; Category 2 — notification at least 7 days before; AIR checks the dates |
 | 4.5 Lost, Stolen, Found or Damaged Sources | The event, the source, when it was reported to the regulatory body (flagged when not at once), police reference, international notification (IAEA USIE / ITDB), recovery |
 | 4.6 Annual Source Inventory | Each licensee's yearly physical check, compared with the sources it holds in the register |

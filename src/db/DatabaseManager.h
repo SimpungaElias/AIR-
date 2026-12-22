@@ -85,6 +85,8 @@ public:
     bool updateInventoryChange(int id, const QMap<QString, QVariant> &data);
     QVariantMap getInventoryChange(int id);
     bool deleteInventoryChange(int id);
+    // Why the last ICD, PIL or MBR change was refused (empty when it was not).
+    QString lastError() const { return m_lastError; }
     static bool isIncreaseCode(const QString &code);
     // True for a code that names no MBA of this facility: empty, or the
     // external-partner placeholder offered by the ICD ("EXT (External)").
@@ -163,6 +165,8 @@ public:
 
 private:
     DatabaseManager() {}
+    bool refuse(const QString &module, const QString &reason);
+    QString m_lastError;
     void initTables();
     void ensureColumn(const QString &table, const QString &column, const QString &type);
     bool requireWrite(const QString &module, const QVariantMap &payload = QVariantMap());

@@ -40,6 +40,12 @@ private:
     void setupTable(QVBoxLayout *layout);
     bool collectForm(QMap<QString, QVariant> &data);
     void reportPropagation(const QMap<QString, QVariant> &data, const QString &verb);
+    // Movement checks: errors stop the save, warnings ask the operator.
+    bool confirmChecks(const QMap<QString, QVariant> &data, int excludeId);
+    void showRefusal(const QString &fallback);
+    void offerMatchingReceipt(const QMap<QString, QVariant> &shipment);
+    void updateBatchInfo();
+    void fillFromKnownBatch();
 
     // Report Header Fields
     QComboBox   *comboCountry;     // Searchable IAEA country list
@@ -62,6 +68,7 @@ private:
     QDoubleSpinBox *spinWeightU;
     QDoubleSpinBox *spinWeightU235;
     QDateEdit      *dateEdit;
+    QLabel         *lblBatchInfo;
 
     // Display Table
     QTableWidget *table;

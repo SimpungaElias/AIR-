@@ -3,7 +3,7 @@ TARGET = AIR
 QT += core gui widgets sql printsupport svg
 
 CONFIG += c++17
-VERSION = 2.6.0
+VERSION = 2.7.0
 
 # Source Directories
 INCLUDEPATH += src \
@@ -21,6 +21,7 @@ HEADERS += \
     src/core/Code10Forms.h \
     src/core/RadioSources.h \
     src/core/Submissions.h \
+    src/core/Movements.h \
     src/ui/views/SubmissionsWidget.h \
     src/ui/views/RegulatorFormWidget.h \
     src/db/DatabaseManager.h \
@@ -58,6 +59,7 @@ SOURCES += \
     src/core/Code10Forms.cpp \
     src/core/RadioSources.cpp \
     src/core/Submissions.cpp \
+    src/core/Movements.cpp \
     src/ui/views/SubmissionsWidget.cpp \
     src/ui/views/RegulatorFormWidget.cpp \
     src/db/DatabaseManager.cpp \

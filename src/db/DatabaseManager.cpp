@@ -1,5 +1,6 @@
 #include "DatabaseManager.h"
 #include "../core/Submissions.h"
+#include "../core/Movements.h"
 #include "../core/Session.h"
 #include <QDateTime>
 #include <QDate>
@@ -84,6 +85,9 @@ void DatabaseManager::initTables() {
     ensureColumn("history", "report_no", "TEXT");
     // Lines imported by the regulatory body from an operator's exchange file.
     ensureColumn("history", "origin", "TEXT");
+    // When the operator last changed the line, and (regulator's copies) the operator's line.
+    ensureColumn("history", "changed_at", "TEXT");
+    ensureColumn("history", "source_ref", "TEXT");
 
     query.exec("CREATE TABLE IF NOT EXISTS backups ("
                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -763,10 +767,27 @@ static void bindHistory(QSqlQuery &h, int batchId, const QMap<QString, QVariant>
     h.addBindValue(data.value("report_no").toString());
 }
 
+bool DatabaseManager::refuse(const QString &module, const QString &reason) {
+    m_lastError = reason;
+    logAudit("REFUSED", module, reason);
+    return false;
+}
+
+namespace {
+QString lockReason(const QString &what, int id, const QString &kind) {
+    const Submissions::Submission s = Submissions::csaSubmissionOf(kind, id);
+    return QString("%1 is in submission #%2, which the regulatory body is reviewing (%3). It can be changed "
+                   "when the submission is accepted or returned.").arg(what).arg(s.id).arg(s.status);
+}
+} // namespace
+
 bool DatabaseManager::registerInventoryChange(const QMap<QString, QVariant> &input) {
+    m_lastError.clear();
     QMap<QString, QVariant> data = input;
     data["mba"] = resolveIcdMba(input);
     if (!requireWrite("ICR")) return false;
+    const Movements::Result check = Movements::checkIcd(input);
+    if (!check.ok()) return refuse("ICR", check.errors.join(" "));
 
     const QString code = data["change_code"].toString().left(2).toUpper();
     const bool decrease = isDecreaseCode(code);
@@ -793,9 +814,13 @@ bool DatabaseManager::registerInventoryChange(const QMap<QString, QVariant> &inp
 }
 
 bool DatabaseManager::updateInventoryChange(int id, const QMap<QString, QVariant> &input) {
+    m_lastError.clear();
     QMap<QString, QVariant> data = input;
     data["mba"] = resolveIcdMba(input);
     if (!requireWrite("ICR")) return false;
+    if (Submissions::csaLineLocked("ICD", id)) return refuse("ICR", lockReason(QString("ICD line #%1").arg(id), id, "ICD"));
+    const Movements::Result check = Movements::checkIcd(input, id);
+    if (!check.ok()) return refuse("ICR", check.errors.join(" "));
 
     const QString code = data["change_code"].toString().left(2).toUpper();
     db.transaction();
@@ -805,8 +830,9 @@ bool DatabaseManager::updateInventoryChange(int id, const QMap<QString, QVariant
     QSqlQuery h(db);
     h.prepare("UPDATE history SET batch_id = ?, change_type = ?, element_code = ?, items_count = ?, "
               "increase_u = ?, decrease_u = ?, weight_iso = ?, record_date = ?, description = ?, "
-              "mba = ?, kmp = ?, to_mba = ?, from_mba = ?, report_no = ? WHERE id = ?");
+              "mba = ?, kmp = ?, to_mba = ?, from_mba = ?, report_no = ?, changed_at = ? WHERE id = ?");
     bindHistory(h, batchId, data);
+    h.addBindValue(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss"));
     h.addBindValue(id);
     if (!h.exec() || h.numRowsAffected() == 0) { db.rollback(); return false; }
 
@@ -824,8 +850,8 @@ QSqlQuery DatabaseManager::getInventoryChanges() {
     query.prepare("SELECT h.id, h.record_date, h.change_type, b.batch_number, h.items_count, "
                   "b.element, b.physical_form, h.increase_u, h.decrease_u, "
                   "COALESCE(h.weight_iso, b.weight_u235) AS weight_u235, h.description, "
-                  "COALESCE(NULLIF(h.mba, ''), b.mba) AS mba, h.report_no, COALESCE(NULLIF(h.kmp, ''), b.kmp) AS kmp "
-                  "FROM history h JOIN batches b ON h.batch_id = b.id "
+                  "COALESCE(NULLIF(h.mba, ''), b.mba) AS mba, h.report_no, COALESCE(NULLIF(h.kmp, ''), b.kmp) AS kmp, "
+                  "h.changed_at FROM history h JOIN batches b ON h.batch_id = b.id "
                   "ORDER BY h.record_date ASC, h.id ASC");
     query.exec();
     return query;
@@ -848,7 +874,19 @@ QSqlQuery DatabaseManager::getICRData(const QString &mba, const QString &startDa
 }
 
 bool DatabaseManager::deleteInventoryChange(int id) {
+    m_lastError.clear();
     if (!requireWrite("ICR")) return false;
+    {
+        const Submissions::Submission s = Submissions::csaSubmissionOf("ICD", id);
+        if (s.id > 0 && s.inReview()) return refuse("ICR", lockReason(QString("ICD line #%1").arg(id), id, "ICD"));
+        if (s.id > 0 && s.status == Submissions::Status::Sent)
+            return refuse("ICR", QString("ICD line #%1 was reported to the IAEA in submission #%2%3. A reported line is "
+                                         "not deleted: correct it (Save Changes), and the correction goes to the "
+                                         "regulatory body with your next submission.")
+                                     .arg(id).arg(s.id).arg(s.iaeaRef.isEmpty() ? QString() : " (IAEA ref. " + s.iaeaRef + ")"));
+    }
+    const Movements::Result check = Movements::checkIcdDeletion(id);
+    if (!check.ok()) return refuse("ICR", check.errors.join(" "));
     db.transaction();
     QSqlQuery query(db);
     query.prepare("DELETE FROM history WHERE id = ?");
@@ -976,10 +1014,19 @@ void DatabaseManager::syncDerivedFromIcr() {
     deleteStaleDerived(db, "nli_manual", "ICR:", keep);
 
     // ── Physical Inventory Listing: one item per batch in stock ───────────
-    struct Stock { double elem = 0, iso = 0; QString element, kmp, mba; };
+    // Stock per batch and MBA: a batch shipped between two MBAs of the facility
+    // (SD at one, RD at the other) is listed where it is. The item in the
+    // batch's own MBA keeps the key BATCH:<batch>; other MBAs add @<MBA>.
+    struct Stock { double elem = 0, iso = 0; QString element, kmp, mba, batch; };
+    QMap<QString, QString> homeMba;   // batch -> MBA of its first line
+    for (const IcrLine &l : lines)
+        if (!homeMba.contains(l.batch)) homeMba.insert(l.batch, l.mba.trimmed().toUpper());
     QMap<QString, Stock> stock;
     for (const IcrLine &l : lines) {
-        Stock &s = stock[l.batch];
+        const QString m = l.mba.trimmed().toUpper();
+        const bool home = m.isEmpty() || m == homeMba.value(l.batch) || homeMba.value(l.batch).isEmpty();
+        Stock &s = stock[home ? l.batch : l.batch + "@" + m];
+        s.batch = l.batch;
         const double sign = l.inc > 0 ? 1.0 : -1.0;
         s.elem += l.inc - l.dec;
         s.iso += sign * l.iso;
@@ -998,7 +1045,7 @@ void DatabaseManager::syncDerivedFromIcr() {
             // Adopt an item entered by hand for the same batch instead of duplicating it.
             QSqlQuery f(db);
             f.prepare("SELECT id FROM lii_manual WHERE batch = ? AND COALESCE(source, '') = '' LIMIT 1");
-            f.addBindValue(it.key());
+            f.addBindValue(s.batch);
             if (f.exec() && f.next()) existing = f.value(0).toInt();
         }
         const bool pu = (s.element == "P");
@@ -1006,13 +1053,13 @@ void DatabaseManager::syncDerivedFromIcr() {
         if (existing) {
             w.prepare("UPDATE lii_manual SET kmp = COALESCE(NULLIF(?, ''), kmp), mba = COALESCE(NULLIF(?, ''), mba), "
                       "batch = ?, element = ?, weight_elem = ?, weight_fissile = ?, weight_pu = ?, source = ? WHERE id = ?");
-            w.addBindValue(s.kmp); w.addBindValue(s.mba); w.addBindValue(it.key()); w.addBindValue(s.element);
+            w.addBindValue(s.kmp); w.addBindValue(s.mba); w.addBindValue(s.batch); w.addBindValue(s.element);
             w.addBindValue(pu ? 0.0 : s.elem); w.addBindValue(pu ? 0.0 : qMax(0.0, s.iso));
             w.addBindValue(pu ? s.elem : 0.0); w.addBindValue(src); w.addBindValue(existing);
         } else {
             w.prepare("INSERT INTO lii_manual (kmp, mba, position, batch, desc, element, weight_elem, weight_fissile, "
                       "weight_pu, burnup, cooling, source) VALUES (?, ?, '', ?, '', ?, ?, ?, ?, 0, 0, ?)");
-            w.addBindValue(s.kmp); w.addBindValue(s.mba); w.addBindValue(it.key()); w.addBindValue(s.element);
+            w.addBindValue(s.kmp); w.addBindValue(s.mba); w.addBindValue(s.batch); w.addBindValue(s.element);
             w.addBindValue(pu ? 0.0 : s.elem); w.addBindValue(pu ? 0.0 : qMax(0.0, s.iso));
             w.addBindValue(pu ? s.elem : 0.0); w.addBindValue(src);
         }
@@ -1218,7 +1265,9 @@ bool DatabaseManager::addLIIEntry(const QMap<QString, QVariant> &data) {
 }
 
 bool DatabaseManager::updateLIIEntry(int id, const QMap<QString, QVariant> &data) {
+    m_lastError.clear();
     if (!requireWrite("LII")) return false;
+    if (Submissions::csaLineLocked("PIL", id)) return refuse("LII", lockReason(QString("PIL item #%1").arg(id), id, "PIL"));
     QSqlQuery q(db);
     if (!derivedSource("lii_manual", id).isEmpty()) {
         // Quantities and KMP of an item generated from the ICR follow the ICR;
@@ -1246,7 +1295,9 @@ QSqlQuery DatabaseManager::getLIIEntries() {
 }
 
 bool DatabaseManager::deleteLIIEntry(int id) {
+    m_lastError.clear();
     if (!requireWrite("LII")) return false;
+    if (Submissions::csaLineLocked("PIL", id)) return refuse("LII", lockReason(QString("PIL item #%1").arg(id), id, "PIL"));
     if (refuseDerived("lii_manual", id, "LII")) return false;
     QSqlQuery query(db);
     query.prepare("DELETE FROM lii_manual WHERE id = ?");
@@ -1363,7 +1414,9 @@ bool DatabaseManager::addMBREntry(const QMap<QString, QVariant> &data) {
 }
 
 bool DatabaseManager::updateMBREntry(int id, const QMap<QString, QVariant> &data) {
+    m_lastError.clear();
     if (!requireWrite("MBR")) return false;
+    if (Submissions::csaLineLocked("MBR", id)) return refuse("MBR", lockReason(QString("MBR entry #%1").arg(id), id, "MBR"));
     if (refuseDerived("mbr_entries", id, "MBR")) return false;
     QSqlQuery q(db);
     q.prepare("UPDATE mbr_entries SET continuation = ?, entry_name = ?, element = ?, weight = ?, unit = ?, "
@@ -1398,7 +1451,9 @@ QSqlQuery DatabaseManager::getMBREntries(int limit) {
 }
 
 bool DatabaseManager::deleteMBREntry(int id) {
+    m_lastError.clear();
     if (!requireWrite("MBR")) return false;
+    if (Submissions::csaLineLocked("MBR", id)) return refuse("MBR", lockReason(QString("MBR entry #%1").arg(id), id, "MBR"));
     if (refuseDerived("mbr_entries", id, "MBR")) return false;
     QSqlQuery query(db);
     query.prepare("DELETE FROM mbr_entries WHERE id = ?");

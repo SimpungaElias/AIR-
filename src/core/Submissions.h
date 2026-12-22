@@ -96,6 +96,11 @@ int submitCsaAccountancy(const QString &mba, const QDate &from, const QDate &to,
 QString recordState(const QString &module, int recordId, const QString &lastChange);
 // Records being reviewed cannot be changed or deleted.
 bool isLocked(const QString &module, int recordId);
+// The latest submission of the CSA accountancy made on this computer that
+// holds the line (kind "ICD", "PIL" or "MBR"); id 0 when never submitted.
+Submission csaSubmissionOf(const QString &kind, int recordId);
+// ICD lines, PIL items and MBR entries are locked while their submission is reviewed.
+bool csaLineLocked(const QString &kind, int recordId);
 
 // ── Regulatory body ────────────────────────────────────────────────────────
 bool startReview(int id);
