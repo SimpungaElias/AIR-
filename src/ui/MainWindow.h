@@ -8,6 +8,9 @@
 #include <QLabel>
 #include <QMenu>
 #include <QList>
+#include <QHash>
+
+class QScrollArea;
 
 class HomeWidget;
 class ReceiptWidget;
@@ -49,6 +52,7 @@ private:
 
     QString currentUserRole;
     QStackedWidget *stack;
+    QHash<QWidget*, QScrollArea*> pageScrolls;   // page -> the scroll area it sits in
     QWidget *navBox;
     QLabel *lblUser;
     QPushButton *btnHome, *btnSQP, *btnCSA, *btnAP, *btnRS, *btnReview, *btnAudit, *btnAdmin;

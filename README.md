@@ -144,6 +144,7 @@ D-values and half-lives are built in for 38 radionuclides commonly found in seal
 - **Home dashboard**, specific to each role: data-integrity status, upcoming declarations and agreement status. The State Safeguards Inspector and the Admin see the regulator's ICR, PIR and MBR (display only; editing and signing are on CSA ▸ R.1–R.3); the CSA Operator sees the facility's ICD, PIL and MBR; the Inspector sees previews of the ledger and the MBR; SQP and AP Operators see an overview of their own registers.
 - **Material codes** (Code 10), and **PDF / CSV export** of every register and report.
 - **Tables** size their columns to the entries and headings: they fill the width when there is room and scroll sideways when there is not, so no column is cut off.
+- **Every page scrolls** up and down (and sideways when needed), and the window opens to fit the screen, so no part of a page is out of reach on a small screen. The mouse wheel over a dropdown or number box scrolls the page rather than changing the value; click the box first to change it with the wheel.
 - **Audit Trail** (Admin only): every sign-in, change, deletion, export and refused action.
 - **Administration**: user management, backup and restore, and System Settings (State, safeguards authority and its contact details for Part 1 of IAEA reports, default facility, agreements in force — CSA, modified SQP or original SQP — and entry-into-force dates, and the data-exchange key).
 

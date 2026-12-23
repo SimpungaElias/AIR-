@@ -21,6 +21,8 @@
 #include <QTableView>
 #include <QTimer>
 #include <QEvent>
+#include <QWheelEvent>
+#include <QApplication>
 #include "Theme.h"
 #include "../db/DatabaseManager.h"
 #include "../core/Session.h"
@@ -235,6 +237,38 @@ inline QLabel *derivedNote(const QString &text) {
                      " border-radius: 3px; padding: 4px 8px;");
     return l;
 }
+
+
+// Scrolling a page with the mouse wheel must not change the dropdowns and
+// number boxes the pointer passes over. Over one that has no keyboard focus
+// the wheel scrolls the page instead; once clicked or tabbed into, it reacts
+// to the wheel as usual. Installed once on the application.
+class WheelGuard : public QObject {
+public:
+    static void install() {
+        static WheelGuard *guard = nullptr;
+        if (!guard && qApp) { guard = new WheelGuard(qApp); qApp->installEventFilter(guard); }
+    }
+protected:
+    explicit WheelGuard(QObject *parent) : QObject(parent) {}
+    bool eventFilter(QObject *o, QEvent *e) override {
+        if (e->type() != QEvent::Wheel) return false;
+        QWidget *w = qobject_cast<QWidget*>(o);
+        if (!w || w->hasFocus() || !(qobject_cast<QComboBox*>(w) || qobject_cast<QAbstractSpinBox*>(w)))
+            return false;
+        // Hand the wheel to the page around it, as if the box were not there:
+        // each parent in turn, until one (a scroll area) takes it.
+        const QWheelEvent *we = static_cast<QWheelEvent*>(e);
+        const QPointF global = we->globalPosition();
+        for (QWidget *p = w->parentWidget(); p; p = p->parentWidget()) {
+            QWheelEvent copy(QPointF(p->mapFromGlobal(global.toPoint())), global, we->pixelDelta(),
+                             we->angleDelta(), we->buttons(), we->modifiers(), we->phase(), we->inverted());
+            QCoreApplication::sendEvent(p, &copy);
+            if (copy.isAccepted() || p->isWindow()) break;
+        }
+        return true;
+    }
+};
 
 } // namespace UiHelpers
 
