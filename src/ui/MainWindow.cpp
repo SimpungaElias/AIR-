@@ -37,6 +37,10 @@
 #include <QSvgRenderer>
 #include <QPainter>
 #include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QTimer>
+#include <QLayout>
 #include <QWidgetAction>
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
@@ -48,8 +52,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     }
 
     setWindowTitle("AIR - Atom Inventory Record");
-    resize(1280, 850);
+    UiHelpers::WheelGuard::install();
     setupUI();
+    // Open at 1280x850, or smaller on a smaller screen: every page scrolls,
+    // so nothing needs the window to be taller than the screen.
+    QSize size(1280, 850);
+    if (QScreen *screen = QApplication::primaryScreen())
+        size = size.boundedTo(screen->availableGeometry().size() - QSize(40, 60));
+    resize(size);
 }
 
 void MainWindow::setupUI() {
@@ -70,8 +80,70 @@ void MainWindow::setupUI() {
     mainLayout->addWidget(body);
 }
 
+// Every page sits in its own scroll area. The page fills the window and
+// shrinks with it down to the least height it can work in (its tables keep
+// their minimum heights); below that, the page scrolls instead of being cut
+// off. A plain resizable QScrollArea would give pages with wrapped text their
+// preferred height instead, and scroll even when the page could fit.
+namespace {
+class PageScrollArea : public QScrollArea {
+public:
+    PageScrollArea() {
+        setObjectName("pageScroll");
+        setWidgetResizable(false);
+        setFrameShape(QFrame::NoFrame);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        viewport()->installEventFilter(this);
+    }
+    void setPage(QWidget *page) {
+        setWidget(page);
+        page->installEventFilter(this);
+        fit();
+    }
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override {
+        const bool ours = (o == viewport() && e->type() == QEvent::Resize)
+                       || (o == widget() && (e->type() == QEvent::LayoutRequest || e->type() == QEvent::Show));
+        const bool r = QScrollArea::eventFilter(o, e);
+        if (ours) QTimer::singleShot(0, this, [this]() { fit(); });
+        return r;
+    }
+    void showEvent(QShowEvent *e) override { QScrollArea::showEvent(e); fit(); }
+private:
+    // The least height 'page' needs at 'width'.
+    static int leastHeight(QWidget *page, int width) {
+        QLayout *l = page->layout();
+        if (l && l->hasHeightForWidth()) return l->minimumHeightForWidth(width);
+        return page->minimumSizeHint().height();
+    }
+    void fit() {
+        QWidget *page = widget();
+        if (!page || fitting) return;
+        fitting = true;
+        const QSize room = maximumViewportSize();          // the viewport with no scroll bars
+        const int bar = verticalScrollBar()->sizeHint().width();
+        const int minW = qMax(page->minimumSizeHint().width(), page->minimumWidth());
+        int w = qMax(room.width(), minW);
+        int h = qMax(leastHeight(page, w), page->minimumHeight());
+        if (h > room.height()) {                            // a vertical bar will show: less width
+            w = qMax(room.width() - bar, minW);
+            h = qMax(leastHeight(page, w), page->minimumHeight());
+        }
+        const int hbar = w > room.width() - (h > room.height() ? bar : 0) ? horizontalScrollBar()->sizeHint().height() : 0;
+        h = qMax(h, room.height() - hbar);
+        if (page->size() != QSize(w, h)) page->resize(w, h);
+        fitting = false;
+    }
+    bool fitting = false;
+};
+} // namespace
+
 int MainWindow::addPage(QWidget *page) {
-    return stack->addWidget(page);
+    PageScrollArea *scroll = new PageScrollArea;
+    scroll->setPage(page);
+    pageScrolls.insert(page, scroll);
+    return stack->addWidget(scroll);
 }
 
 void MainWindow::connectDataSignals(QWidget *page) {
@@ -324,7 +396,8 @@ void MainWindow::showPage(QWidget *page, QPushButton *navButton) {
     else if (page == csaPages[8]) { glWidget->refreshMBAList(); glWidget->refreshData(); }
     else if (page == apPages[12]) static_cast<DeclarationCalendarWidget*>(page)->refresh();
     else if (auto *reg = qobject_cast<RegulatorFormWidget*>(page)) reg->refresh();
-    stack->setCurrentWidget(page);
+    QScrollArea *scroll = pageScrolls.value(page);
+    stack->setCurrentWidget(scroll ? static_cast<QWidget*>(scroll) : page);
     setActiveNav(navButton);
 }
 
